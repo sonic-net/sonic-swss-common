@@ -62,8 +62,10 @@ jobs:
       chmod +x bazel
 
       # YANG generation loads a Trixie shared library on the execution platform.
+      mkdir -p "$BUILD_ARTIFACTSTAGINGDIRECTORY/bazel-trixie-amd64"
       docker run --rm -i -v "$BUILD_SOURCESDIRECTORY:/checkout:ro" \
         -v "$PWD/bazel:/usr/local/bin/bazel:ro" \
+        -v "$BUILD_ARTIFACTSTAGINGDIRECTORY/bazel-trixie-amd64:/export" \
         debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c bash -se <<'TRIXIE'
       apt-get update
       apt-get install -y --no-install-recommends binutils build-essential ca-certificates gdb git python3 tar
@@ -76,5 +78,15 @@ jobs:
       set -a
       . /tmp/test-runtime.env
       bazel test --test_env=SONIC_TEST_RUNTIME_ID --test_output=errors //...
+      install -m 0644 -t /export \
+        bazel-bin/runtime_packages.json \
+        bazel-bin/dist/libswsscommon_sdk.tar \
+        bazel-bin/dist/libswsscommon_pkg{,.debug_symbols}.tar \
+        bazel-bin/dist/sonic-db-cli_pkg{,.debug_symbols}.tar \
+        bazel-bin/pyext/swsscommon_pkg.tar.gz \
+        bazel-bin/pyext/swsscommon_pkg.debug_symbols.tar
       TRIXIE
     displayName: "Compile and test all Bazel targets"
+  - publish: $(Build.ArtifactStagingDirectory)/bazel-trixie-amd64
+    artifact: sonic-swss-common-bazel-trixie-amd64
+    displayName: "Publish Trixie AMD64 Bazel packages"
