@@ -178,10 +178,10 @@ private:
     // Serializes applying a setting (m_current*, the notify callbacks) with
     // publishing it, and guards m_stateDb.
     std::mutex m_settingMutex;
-    // STATE_DB connection for publishing, opened on first use. A bare
-    // DBConnector rather than a Table: a Table owns a RedisPipeline, whose
-    // destructor logs, and ~Logger must not log while the Logger is being
-    // destroyed. Each publish is a single HSET, so a pipeline adds nothing.
+    // STATE_DB connection for publishing, opened on first use. ~Logger must
+    // not log while the Logger is being destroyed, so this must not be an
+    // object whose destruction logs, which rules out a Table. Each publish is
+    // a single HSET, so a bare DBConnector is all it needs.
     std::unique_ptr<DBConnector> m_stateDb;
 };
 

@@ -339,6 +339,38 @@ TEST(LOGGER, ReconcileKeepsConfiguredRow)
     checkStateLoglevel(key, "ERROR", "SYSLOG");
 }
 
+// A LOGGER event that leaves the component's setting as it is notifies no
+// observer.
+TEST(LOGGER, UnchangedSettingNotNotified)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+
+    const string key = "unchanged_component";
+    const string sentinel = "unchanged_sentinel_component";
+    Logger::linkToDbWithOutput(key, recordPrioHistory, "INFO", recordOutput, "SYSLOG");
+    Logger::linkToDbWithOutput(sentinel, recordPrio, "INFO", recordOutput, "SYSLOG");
+    Logger::restartLogger();
+
+    setLoglevel(db, key, "ERROR");
+    waitStateLoglevel(key, "ERROR", "SYSLOG");
+    size_t notified;
+    {
+        std::lock_guard<std::mutex> lock(g_notifiedMutex);
+        notified = g_prioHistory[key].size();
+    }
+
+    // Rewrite the same level, then change the sentinel. One thread handles
+    // both events in order, so once the sentinel is notified the rewrite has
+    // been handled.
+    setLoglevel(db, key, "ERROR");
+    setLoglevel(db, sentinel, "DEBUG");
+    ASSERT_TRUE(waitNotified(sentinel, "DEBUG", "SYSLOG"));
+
+    std::lock_guard<std::mutex> lock(g_notifiedMutex);
+    EXPECT_EQ(g_prioHistory[key].size(), notified);
+}
+
 // Registration holds the setting lock from its CONFIG_DB read to its STATE_DB
 // publish, so it waits while the setting thread applies a change.
 TEST(LOGGER, RegistrationTakesSettingLock)
@@ -360,9 +392,8 @@ TEST(LOGGER, RegistrationTakesSettingLock)
     checkStateLoglevel(key, "INFO", "SYSLOG");
 }
 
-// The subscription replays only rows that exist, so a row deleted while no
-// setting thread runs produces no DEL. The next setting thread's start-up
-// pass reverts the component to its default.
+// A row deleted while no setting thread runs produces no event. The next
+// setting thread's start-up pass reverts the component to its default.
 TEST(LOGGER, ReconcileRevertsRowDeletedBeforeSubscribe)
 {
     DBConnector db("CONFIG_DB", 0);
@@ -385,8 +416,11 @@ TEST(LOGGER, ReconcileRevertsRowDeletedBeforeSubscribe)
 // drops, drops the connection, so the next publish reconnects.
 TEST(LOGGER, PublishRecoversAfterConnectionLoss)
 {
-    clearConfigDB();
+    // Stop the setting thread so nothing else publishes through m_stateDb
+    // across the kill; registration publishes from this thread.
     auto& logger = Logger::getInstance();
+    logger.terminateSettingThread();
+    clearConfigDB();
 
     Logger::linkToDbWithOutput("conn_loss_warmup", recordPrio, "NOTICE", recordOutput, "SYSLOG");
     checkStateLoglevel("conn_loss_warmup", "NOTICE", "SYSLOG");
@@ -412,6 +446,8 @@ TEST(LOGGER, PublishRecoversAfterConnectionLoss)
     Logger::linkToDbWithOutput("conn_loss_recovered", recordPrio, "ERROR", recordOutput, "SYSLOG");
     signal(SIGPIPE, savedPipe);
     checkStateLoglevel("conn_loss_recovered", "ERROR", "SYSLOG");
+
+    Logger::restartLogger();
 }
 
 // Child side of PublishWithoutStateDb: exits 0 when registration returns

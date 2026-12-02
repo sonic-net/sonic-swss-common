@@ -165,6 +165,13 @@ TEST(LOGLEVEL, RemoveSetting)
     stateTable.del("registered1");
 }
 
+// Death-test body: usage() prints to stdout, and EXPECT_EXIT matches stderr.
+static int swssloglevelToStderr(int argc, char** argv)
+{
+    dup2(STDERR_FILENO, STDOUT_FILENO);
+    return swssloglevel(argc, argv);
+}
+
 // -d and -r together are rejected and change nothing. swssloglevel exits, so
 // it runs in a death-test child; the threadsafe style re-executes the test
 // binary for that child.
@@ -179,7 +186,8 @@ TEST(LOGLEVEL, ResetAndRemoveRejected)
     testing::FLAGS_gtest_death_test_style = "threadsafe";
     char* argvResetRemove[] = {"loglevel", "-d", "-r", "-a"};
     optind = 0;
-    EXPECT_EXIT(swssloglevel(4, argvResetRemove), testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(swssloglevelToStderr(4, argvResetRemove), testing::ExitedWithCode(EXIT_FAILURE),
+                "-d and -r cannot be used together");
     testing::FLAGS_gtest_death_test_style = savedStyle;
 
     auto level = db.hget(std::string(CFG_LOGGER_TABLE_NAME) + "|configured1", DAEMON_LOGLEVEL);
@@ -198,18 +206,20 @@ TEST(LOGLEVEL, RemoveRequiresOneTarget)
 
     const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
+    const char* oneTarget = "-r takes either -c or -a, and no -l";
     char* argvAlone[] = {"loglevel", "-r"};
     optind = 0;
-    EXPECT_EXIT(swssloglevel(2, argvAlone), testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(swssloglevelToStderr(2, argvAlone), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvBoth[] = {"loglevel", "-r", "-a", "-c", "configured1"};
     optind = 0;
-    EXPECT_EXIT(swssloglevel(5, argvBoth), testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(swssloglevelToStderr(5, argvBoth), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvLevel[] = {"loglevel", "-r", "-l", "DEBUG", "-c", "configured1"};
     optind = 0;
-    EXPECT_EXIT(swssloglevel(6, argvLevel), testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(swssloglevelToStderr(6, argvLevel), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvUnknown[] = {"loglevel", "-r", "-c", "no_such_component"};
     optind = 0;
-    EXPECT_EXIT(swssloglevel(4, argvUnknown), testing::ExitedWithCode(EXIT_FAILURE), "");
+    EXPECT_EXIT(swssloglevelToStderr(4, argvUnknown), testing::ExitedWithCode(EXIT_FAILURE),
+                "Component not present in DB");
     testing::FLAGS_gtest_death_test_style = savedStyle;
 
     EXPECT_TRUE(db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|configured1"));
@@ -265,6 +275,28 @@ TEST(LOGLEVEL, PrintConfiguredOnly)
     EXPECT_EQ(swssloglevel(2, argvPrint), EXIT_SUCCESS);
     std::string printed = testing::internal::GetCapturedStdout();
     EXPECT_NE(printed.find("legacy1" + std::string(30 - 7, ' ') + "WARN\n"), std::string::npos) << printed;
+}
+
+// -p reports a component whose level is in neither DB, here one whose
+// CONFIG_DB row holds only an output, and fails.
+TEST(LOGLEVEL, PrintUnknownLevel)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+    swss::Table configTable(&db, CFG_LOGGER_TABLE_NAME);
+    configTable.set("outputonly1", { { DAEMON_LOGOUTPUT, "SYSLOG" } });
+
+    char* argvPrint[] = {"loglevel", "-p"};
+    optind = 0;
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    int rc = swssloglevel(2, argvPrint);
+    std::string out = testing::internal::GetCapturedStdout();
+    std::string err = testing::internal::GetCapturedStderr();
+
+    EXPECT_EQ(rc, EXIT_FAILURE);
+    EXPECT_NE(err.find("outputonly1" + std::string(30 - 11, ' ') + "Unknown log level"), std::string::npos) << err;
+    EXPECT_EQ(out.find("outputonly1"), std::string::npos) << out;
 }
 
 // A STATE_DB read that fails after the key listing is reported once, and -p

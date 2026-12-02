@@ -230,9 +230,9 @@ void Logger::settingThread()
     select.addSelectable(table.get());
     select.addSelectable(m_stopEvent.get());
 
-    // The subscription replays only rows that exist, so a row deleted while
-    // no subscription was live produces no DEL. Read after subscribing, so a
-    // row that changes meanwhile is also seen as an event.
+    // A row deleted while no setting thread was running produces no event,
+    // so revert any registered component whose row is gone. Read after
+    // subscribing, so a row that changes meanwhile is also seen as an event.
     std::vector<std::string> keys;
     swss::Table(&db, CFG_LOGGER_TABLE_NAME).getKeys(keys);
     std::set<std::string> present(keys.begin(), keys.end());
