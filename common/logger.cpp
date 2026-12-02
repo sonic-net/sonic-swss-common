@@ -176,8 +176,8 @@ void Logger::publishSetting(const std::string& key, const std::string& prio, con
         }
         const std::string stateKey = std::string(STATE_LOGGER_TABLE_NAME)
             + SonicDBConfig::getSeparator(logger.m_stateDb.get()) + key;
-        const std::vector<FieldValueTuple> values = { { DAEMON_LOGLEVEL, prio }, { DAEMON_LOGOUTPUT, output } };
-        logger.m_stateDb->hmset(stateKey, values.begin(), values.end());
+        logger.m_stateDb->hset(stateKey, DAEMON_LOGLEVEL, prio);
+        logger.m_stateDb->hset(stateKey, DAEMON_LOGOUTPUT, output);
     }
     catch (const std::exception& e)
     {
