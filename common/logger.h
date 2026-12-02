@@ -15,22 +15,17 @@
 namespace swss {
 
 /*
- * The macros test the priority inline, before evaluating their arguments: a
- * message below the minimum priority costs a load and a branch, neither a call
- * nor the formatting of its arguments. SWSS_LOG_THROW always logs, as it throws.
- *
- * SWSS_LOG_PRIO's PRIO names a Logger::Priority, as in SWSS_NOTICE, so that
- * it is a constant: the macro uses it twice.
+ * SWSS_LOG_{ERROR,WARN,NOTICE,INFO,DEBUG} keep evaluating their arguments
+ * unconditionally so existing callers with side-effecting log arguments keep
+ * working; hot callers can guard expensive formatting with
+ * Logger::isPrioEnabled(). SWSS_LOG_ENTER() tests DEBUG inline via
+ * InlineScopeLogger, avoiding any library call when DEBUG is disabled.
  */
-
-#define SWSS_LOG_PRIO(PRIO, MSG, ...)  (swss::Logger::isPrioEnabled(swss::Logger::PRIO) ? \
-        swss::Logger::getInstance().write(swss::Logger::PRIO, ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__) : (void)0)
-
-#define SWSS_LOG_ERROR(MSG, ...)       SWSS_LOG_PRIO(SWSS_ERROR,  MSG, ##__VA_ARGS__)
-#define SWSS_LOG_WARN(MSG, ...)        SWSS_LOG_PRIO(SWSS_WARN,   MSG, ##__VA_ARGS__)
-#define SWSS_LOG_NOTICE(MSG, ...)      SWSS_LOG_PRIO(SWSS_NOTICE, MSG, ##__VA_ARGS__)
-#define SWSS_LOG_INFO(MSG, ...)        SWSS_LOG_PRIO(SWSS_INFO,   MSG, ##__VA_ARGS__)
-#define SWSS_LOG_DEBUG(MSG, ...)       SWSS_LOG_PRIO(SWSS_DEBUG,  MSG, ##__VA_ARGS__)
+#define SWSS_LOG_ERROR(MSG, ...)       swss::Logger::getInstance().write(swss::Logger::SWSS_ERROR,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
+#define SWSS_LOG_WARN(MSG, ...)        swss::Logger::getInstance().write(swss::Logger::SWSS_WARN,   ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
+#define SWSS_LOG_NOTICE(MSG, ...)      swss::Logger::getInstance().write(swss::Logger::SWSS_NOTICE, ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
+#define SWSS_LOG_INFO(MSG, ...)        swss::Logger::getInstance().write(swss::Logger::SWSS_INFO,   ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
+#define SWSS_LOG_DEBUG(MSG, ...)       swss::Logger::getInstance().write(swss::Logger::SWSS_DEBUG,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 
 #define SWSS_LOG_ENTER()               swss::Logger::InlineScopeLogger logger ## __LINE__ (__FUNCTION__)
 #define SWSS_LOG_TIMER(msg, ...)       swss::Logger::ScopeTimer scopetimer ## __LINE__ (__LINE__, __FUNCTION__, msg, ##__VA_ARGS__)

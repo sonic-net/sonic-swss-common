@@ -95,29 +95,45 @@ TEST(LOGGER, loglevel)
     cout << "Done." << endl;
 }
 
-TEST(LOGGER, MacrosEvaluateArgumentsOnlyWhenEnabled)
+TEST(LOGGER, IsPrioEnabledAndMacroArgsEvaluated)
 {
     auto prio = Logger::getMinPrio();
     int calls = 0;
     auto arg = [&calls]() { calls++; return "arg"; };
 
     Logger::setMinPrio(Logger::SWSS_NOTICE);
+    EXPECT_TRUE(Logger::isPrioEnabled(Logger::SWSS_ERROR));
     EXPECT_TRUE(Logger::isPrioEnabled(Logger::SWSS_NOTICE));
     EXPECT_FALSE(Logger::isPrioEnabled(Logger::SWSS_INFO));
+    EXPECT_FALSE(Logger::isPrioEnabled(Logger::SWSS_DEBUG));
 
-    SWSS_LOG_DEBUG("%s", arg());
-    SWSS_LOG_INFO("%s", arg());
-    EXPECT_EQ(calls, 0);
+    // Message macros still evaluate arguments when disabled for backwards
+    // compatibility with callers that rely on argument side effects.
+    Logger::swssOutputNotify("logger_ut", "STDOUT");
+    testing::internal::CaptureStdout();
+    SWSS_LOG_DEBUG("disabled_debug_%s", arg());
+    SWSS_LOG_INFO("disabled_info_%s", arg());
+    auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(output.find("disabled_debug_arg"), string::npos);
+    EXPECT_EQ(output.find("disabled_info_arg"), string::npos);
 
-    SWSS_LOG_NOTICE("%s", arg());
+    testing::internal::CaptureStdout();
+    SWSS_LOG_NOTICE("enabled_notice_%s", arg());
     SWSS_LOG_NOTICE("no arguments");
-    EXPECT_EQ(calls, 1);
+    output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(calls, 3);
+    EXPECT_NE(output.find("enabled_notice_arg"), string::npos);
 
     Logger::setMinPrio(Logger::SWSS_DEBUG);
     EXPECT_TRUE(Logger::isPrioEnabled(Logger::SWSS_DEBUG));
-    SWSS_LOG_DEBUG("%s", arg());
-    EXPECT_EQ(calls, 2);
+    testing::internal::CaptureStdout();
+    SWSS_LOG_DEBUG("enabled_debug_%s", arg());
+    output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(calls, 4);
+    EXPECT_NE(output.find("enabled_debug_arg"), string::npos);
 
+    Logger::swssOutputNotify("logger_ut", "SYSLOG");
     Logger::setMinPrio(prio);
 }
 
