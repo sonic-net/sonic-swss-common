@@ -10,7 +10,7 @@ use std::{
 use lazy_static::lazy_static;
 use std::sync::Arc;
 
-use rand::{random, Rng};
+use rand::{random, rngs::ThreadRng, seq::IteratorRandom};
 
 use swss_common::*;
 
@@ -237,7 +237,10 @@ pub fn random_cxx_string() -> CxxString {
 
 pub fn random_fvs() -> FieldValues {
     let mut field_values = HashMap::new();
-    for _ in 0..rand::thread_rng().gen_range(100..1000) {
+    let count = (100..1000)
+        .choose(&mut ThreadRng::default())
+        .expect("field count range is nonempty");
+    for _ in 0..count {
         field_values.insert(random_string(), random_cxx_string());
     }
     field_values
@@ -270,8 +273,9 @@ pub fn random_unix_sock() -> String {
 }
 
 pub fn random_port() -> u16 {
-    let mut rng = rand::thread_rng();
-    rng.gen_range(1000..65535)
+    (1000..65535)
+        .choose(&mut ThreadRng::default())
+        .expect("port range is nonempty")
 }
 
 // zmq doesn't clean up its own ipc sockets, so we include a deferred operation for that
