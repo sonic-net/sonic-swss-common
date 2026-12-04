@@ -44,11 +44,25 @@ public:
 
     static WarmStart &getInstance(void);
 
+#ifdef SWIG
+    // A single signature preserves keyword arguments in the Python bindings.
     static void initialize(const std::string &app_name,
                            const std::string &docker_name,
                            unsigned int db_timeout = 0,
                            bool isTcpConn = false,
                            bool authenticate = false);
+#else
+    // Keep the original overload for binaries linked before writer authentication was added.
+    static void initialize(const std::string &app_name,
+                           const std::string &docker_name,
+                           unsigned int db_timeout = 0,
+                           bool isTcpConn = false);
+    static void initialize(const std::string &app_name,
+                           const std::string &docker_name,
+                           unsigned int db_timeout,
+                           bool isTcpConn,
+                           bool authenticate);
+#endif
 
     static bool checkWarmStart(const std::string &app_name,
                                const std::string &docker_name,

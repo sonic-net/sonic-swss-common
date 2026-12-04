@@ -119,6 +119,16 @@ void Logger::linkToDbWithOutput(
         const PriorityChangeNotify& prioNotify,
         const std::string& defPrio,
         const OutputChangeNotify& outputNotify,
+        const std::string& defOutput)
+{
+    linkToDbWithOutput(dbName, prioNotify, defPrio, outputNotify, defOutput, false);
+}
+
+void Logger::linkToDbWithOutput(
+        const std::string& dbName,
+        const PriorityChangeNotify& prioNotify,
+        const std::string& defPrio,
+        const OutputChangeNotify& outputNotify,
         const std::string& defOutput,
         bool authenticate)
 {
@@ -175,10 +185,20 @@ void Logger::linkToDbWithOutput(
     outputNotify(dbName, output);
 }
 
+void Logger::linkToDb(const std::string& dbName, const PriorityChangeNotify& prioNotify, const std::string& defPrio)
+{
+    linkToDb(dbName, prioNotify, defPrio, false);
+}
+
 void Logger::linkToDb(const std::string& dbName, const PriorityChangeNotify& prioNotify,
                       const std::string& defPrio, bool authenticate)
 {
     linkToDbWithOutput(dbName, prioNotify, defPrio, swssOutputNotify, "SYSLOG", authenticate);
+}
+
+void Logger::linkToDbNative(const std::string& dbName, const char * defPrio)
+{
+    linkToDbNative(dbName, defPrio, false);
 }
 
 void Logger::linkToDbNative(const std::string& dbName, const char * defPrio, bool authenticate)
