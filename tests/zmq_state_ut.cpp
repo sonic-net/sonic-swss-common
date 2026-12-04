@@ -1011,3 +1011,135 @@ TEST(AsyncDBUpdater, SetCommandReplacesKey)
 
     table.del("key");
 }
+
+static std::shared_ptr<KeyOpFieldsValuesTuple> makeOp(const std::string &key, const std::string &op,
+                                                      const std::vector<FieldValueTuple> &values = {})
+{
+    return std::make_shared<KeyOpFieldsValuesTuple>(key, op, values);
+}
+
+// Pauses Redis writes and waits until the updater's writer thread is stuck
+// flushing an update to `key`, so that later updates stay queued until
+// unpauseWrites(). Returns with two updates to `key` queued: the stuck one and
+// a newer one.
+static void blockWriter(DBConnector &db, AsyncDBUpdater &updater, const std::string &key)
+{
+    RedisReply(&db, "CLIENT PAUSE 10000 WRITE", REDIS_REPLY_STATUS).checkStatusOK();
+
+    // Updates to one key merge while queued: a second one only adds to the
+    // queue once the writer has taken the first.
+    for (int i = 0; i < 5000 && updater.queueSize() < 2; i++)
+    {
+        updater.update(makeOp(key, SET_COMMAND, {{"f", "v"}}));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(updater.queueSize(), 2u);
+}
+
+static void unpauseWrites(DBConnector &db)
+{
+    RedisReply(&db, "CLIENT UNPAUSE", REDIS_REPLY_STATUS).checkStatusOK();
+}
+
+// Updates to a key that wait behind a busy writer are merged into one, and the
+// key ends up as if each update had been written in order.
+TEST(AsyncDBUpdater, QueuedUpdatesToAKeyAreMerged)
+{
+    struct Case
+    {
+        std::string key;
+        std::vector<std::pair<std::string, std::vector<FieldValueTuple>>> ops;
+        std::map<std::string, std::string> expected;
+    };
+    // Every key starts as {old: 0}.
+    const std::vector<Case> cases = {
+        {"set_hset", {{SET_COMMAND, {{"a", "1"}, {"b", "1"}}}, {HSET_COMMAND, {{"b", "2"}, {"c", "2"}}}},
+         {{"a", "1"}, {"b", "2"}, {"c", "2"}}},
+        {"set_del", {{SET_COMMAND, {{"a", "1"}}}, {DEL_COMMAND, {}}}, {}},
+        {"del_hset", {{DEL_COMMAND, {}}, {HSET_COMMAND, {{"a", "1"}}}}, {{"a", "1"}}},
+        {"hset_hset", {{HSET_COMMAND, {{"a", "1"}, {"b", "1"}}}, {HSET_COMMAND, {{"b", "2"}}}},
+         {{"old", "0"}, {"a", "1"}, {"b", "2"}}},
+        {"del_set", {{DEL_COMMAND, {}}, {SET_COMMAND, {{"a", "1"}}}}, {{"a", "1"}}},
+        {"hset_set", {{HSET_COMMAND, {{"a", "1"}}}, {SET_COMMAND, {{"b", "2"}}}}, {{"b", "2"}}},
+        {"hset_del", {{HSET_COMMAND, {{"a", "1"}}}, {DEL_COMMAND, {}}}, {}},
+        {"set_hset_del_hset", {{SET_COMMAND, {{"a", "1"}}}, {HSET_COMMAND, {{"b", "2"}}}, {DEL_COMMAND, {}},
+                               {HSET_COMMAND, {{"c", "3"}}}},
+         {{"c", "3"}}},
+    };
+
+    DBConnector db(TEST_DB, 0, true);
+    Table table(&db, "ASYNC_DB_UPDATER_UT");
+    for (const auto &c : cases)
+    {
+        table.del(c.key);
+        table.set(c.key, std::vector<FieldValueTuple>{{"old", "0"}});
+    }
+
+    {
+        AsyncDBUpdater updater(&db, "ASYNC_DB_UPDATER_UT");
+        blockWriter(db, updater, "blocker");
+
+        for (const auto &c : cases)
+        {
+            for (const auto &op : c.ops)
+            {
+                updater.update(makeOp(c.key, op.first, op.second));
+            }
+        }
+        // The two blocker updates, plus one per key.
+        EXPECT_EQ(updater.queueSize(), 2 + cases.size());
+
+        unpauseWrites(db);
+    }
+
+    for (const auto &c : cases)
+    {
+        EXPECT_EQ(readFields(table, c.key), c.expected) << c.key;
+        table.del(c.key);
+    }
+    table.del("blocker");
+}
+
+// While the writer is busy, flapping a few keys many times queues one update
+// per key rather than one per flap, and the DB ends with the last flap.
+TEST(AsyncDBUpdater, QueueIsBoundedByKeys)
+{
+    const int keys = 8;
+    const int flaps = 500;
+
+    DBConnector db(TEST_DB, 0, true);
+    Table table(&db, "ASYNC_DB_UPDATER_UT");
+
+    AsyncDBUpdater updater(&db, "ASYNC_DB_UPDATER_UT");
+    blockWriter(db, updater, "blocker");
+
+    size_t maxQueueSize = 0;
+    for (int f = 0; f < flaps; f++)
+    {
+        for (int k = 0; k < keys; k++)
+        {
+            const std::string key = "route" + to_string(k);
+            updater.update(makeOp(key, DEL_COMMAND));
+            updater.update(makeOp(key, SET_COMMAND, {{"nexthop", "10.0.0." + to_string(f)}, {"ifname", "Ethernet0"}}));
+            maxQueueSize = std::max(maxQueueSize, updater.queueSize());
+        }
+    }
+    // The two blocker updates, plus one per key.
+    EXPECT_EQ(maxQueueSize, 2u + keys);
+
+    unpauseWrites(db);
+    for (int i = 0; i < 10000 && updater.queueSize() > 0; i++)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(updater.queueSize(), 0u);
+
+    for (int k = 0; k < keys; k++)
+    {
+        const std::string key = "route" + to_string(k);
+        std::map<std::string, std::string> expected = {{"nexthop", "10.0.0." + to_string(flaps - 1)}, {"ifname", "Ethernet0"}};
+        EXPECT_EQ(readFields(table, key), expected) << key;
+        table.del(key);
+    }
+    table.del("blocker");
+}
