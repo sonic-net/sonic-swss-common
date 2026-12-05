@@ -62,35 +62,32 @@ SWSSResult SWSSConfigDBConnector_get_table(SWSSConfigDBConnector configDb, const
     SWSSTry({
         auto table_map = ((ConfigDBConnector_Native *)configDb)->get_table(string(table));
 
-        // Convert map<string, map<string, string>> to vector<SWSSKeyOpFieldValues>
-        vector<SWSSKeyOpFieldValues> table_entries;
-        table_entries.reserve(table_map.size());
+        // Convert map<string, map<string, string>> to SWSSKeyOpFieldValuesArray
+        // out.len only counts entries that are safe to free, so the catch can clean up.
+        SWSSKeyOpFieldValuesArray out{};
+        try {
+            out.data = new SWSSKeyOpFieldValues[table_map.size()]();
 
-        for (auto &entry : table_map) {
-            SWSSKeyOpFieldValues kfv_entry;
-            kfv_entry.key = strdup(entry.first.c_str());
-            kfv_entry.operation = SWSSKeyOperation_SET; // ConfigDB entries are always SET operations
+            for (auto &entry : table_map) {
+                SWSSKeyOpFieldValues &kfv_entry = out.data[out.len];
+                kfv_entry.key = strdup(entry.first.c_str());
+                ++out.len;
+                kfv_entry.operation = SWSSKeyOperation_SET; // ConfigDB entries are always SET operations
 
-            // Convert inner map to field-value array
-            vector<pair<string, string>> pairs;
-            pairs.reserve(entry.second.size());
-            for (auto &field_pair : entry.second) {
-                pairs.push_back(make_pair(field_pair.first, move(field_pair.second)));
+                // Convert inner map to field-value array
+                vector<pair<string, string>> pairs;
+                pairs.reserve(entry.second.size());
+                for (auto &field_pair : entry.second) {
+                    pairs.push_back(make_pair(field_pair.first, move(field_pair.second)));
+                }
+                kfv_entry.fieldValues = makeFieldValueArray(std::move(pairs));
             }
-            kfv_entry.fieldValues = makeFieldValueArray(std::move(pairs));
-
-            table_entries.push_back(kfv_entry);
+        } catch (...) {
+            // A table with a null name frees exactly the entries array.
+            SWSSConfigTable_free(SWSSConfigTable{nullptr, out});
+            throw;
         }
 
-        // Convert to SWSSKeyOpFieldValuesArray
-        SWSSKeyOpFieldValues *data = new SWSSKeyOpFieldValues[table_entries.size()];
-        for (size_t i = 0; i < table_entries.size(); i++) {
-            data[i] = table_entries[i];
-        }
-
-        SWSSKeyOpFieldValuesArray out;
-        out.len = (uint64_t)table_entries.size();
-        out.data = data;
         *outTable = out;
     });
 }
@@ -145,49 +142,46 @@ SWSSResult SWSSConfigDBConnector_get_config(SWSSConfigDBConnector configDb, SWSS
         vector<SWSSConfigTable> config_tables;
         config_tables.reserve(config_map.size());
 
-        for (auto &table_entry : config_map) {
-            SWSSConfigTable config_table;
-            config_table.table_name = strdup(table_entry.first.c_str());
+        try {
+            for (auto &table_entry : config_map) {
+                // Push first and fill in place, so the catch below frees a half-built table too.
+                // entries.len only counts entries that are safe to free.
+                config_tables.push_back(SWSSConfigTable{});
+                SWSSConfigTable &config_table = config_tables.back();
+                config_table.table_name = strdup(table_entry.first.c_str());
 
-            // Convert map<string, map<string, string>> to SWSSKeyOpFieldValuesArray
-            vector<SWSSKeyOpFieldValues> table_entries;
-            table_entries.reserve(table_entry.second.size());
+                // Convert map<string, map<string, string>> to SWSSKeyOpFieldValuesArray
+                SWSSKeyOpFieldValues *entries = new SWSSKeyOpFieldValues[table_entry.second.size()]();
+                config_table.entries.data = entries;
 
-            for (auto &key_entry : table_entry.second) {
-                SWSSKeyOpFieldValues kfv_entry;
-                kfv_entry.key = strdup(key_entry.first.c_str());
-                kfv_entry.operation = SWSSKeyOperation_SET; // Config entries are always SET operations
+                for (auto &key_entry : table_entry.second) {
+                    SWSSKeyOpFieldValues &kfv_entry = entries[config_table.entries.len];
+                    kfv_entry.key = strdup(key_entry.first.c_str());
+                    ++config_table.entries.len;
+                    kfv_entry.operation = SWSSKeyOperation_SET; // Config entries are always SET operations
 
-                // Convert map<string, string> to SWSSFieldValueArray
-                vector<pair<string, string>> pairs;
-                pairs.reserve(key_entry.second.size());
-                for (auto &field_pair : key_entry.second) {
-                    pairs.push_back(make_pair(field_pair.first, move(field_pair.second)));
+                    // Convert map<string, string> to SWSSFieldValueArray
+                    vector<pair<string, string>> pairs;
+                    pairs.reserve(key_entry.second.size());
+                    for (auto &field_pair : key_entry.second) {
+                        pairs.push_back(make_pair(field_pair.first, move(field_pair.second)));
+                    }
+                    kfv_entry.fieldValues = makeFieldValueArray(std::move(pairs));
                 }
-                kfv_entry.fieldValues = makeFieldValueArray(std::move(pairs));
-
-                table_entries.push_back(kfv_entry);
             }
 
-            // Convert vector to array
-            SWSSKeyOpFieldValues *data = new SWSSKeyOpFieldValues[table_entries.size()];
-            for (size_t i = 0; i < table_entries.size(); i++) {
-                data[i] = table_entries[i];
+            // Convert vector to final array
+            SWSSConfigTable *config_data = new SWSSConfigTable[config_tables.size()];
+            for (size_t i = 0; i < config_tables.size(); i++) {
+                config_data[i] = config_tables[i];
             }
 
-            config_table.entries.len = (uint64_t)table_entries.size();
-            config_table.entries.data = data;
-
-            config_tables.push_back(config_table);
+            outConfig->len = (uint64_t)config_tables.size();
+            outConfig->data = config_data;
+        } catch (...) {
+            for (auto &table : config_tables)
+                SWSSConfigTable_free(table);
+            throw;
         }
-
-        // Convert vector to final array
-        SWSSConfigTable *config_data = new SWSSConfigTable[config_tables.size()];
-        for (size_t i = 0; i < config_tables.size(); i++) {
-            config_data[i] = config_tables[i];
-        }
-
-        outConfig->len = (uint64_t)config_tables.size();
-        outConfig->data = config_data;
     });
 }
