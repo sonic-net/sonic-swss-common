@@ -112,6 +112,10 @@ typedef struct {
     SWSSKeyOpFieldValuesArray entries;
 } SWSSConfigTable;
 
+// Free a SWSSConfigTable structure. Recursive: frees table_name, entries and their contents.
+// This does not free the SWSSConfigTable itself.
+void SWSSConfigTable_free(SWSSConfigTable table);
+
 // FFI version of map<string, map<string, map<string, string>>> (table_name -> key -> field -> value)
 // This represents the entire configuration
 // data should be freed with SWSSConfigMap_free()
@@ -175,14 +179,23 @@ static inline SWSSString makeString(std::string &&s) {
 // T is anything that has a .size() method and which can be iterated over for pair<string, string>
 // eg vector<pair<string, string>>
 template <class T> static inline SWSSFieldValueArray makeFieldValueArray(T &&in) {
-    SWSSFieldValueTuple *data = new SWSSFieldValueTuple[in.size()];
+    SWSSFieldValueTuple *data = new SWSSFieldValueTuple[in.size()]();
 
     size_t i = 0;
-    for (auto &pair : in) {
-        SWSSFieldValueTuple entry;
-        entry.field = strdup(pair.first.c_str());
-        entry.value = makeString(std::move(pair.second));
-        data[i++] = entry;
+    try {
+        for (auto &pair : in) {
+            data[i].field = strdup(pair.first.c_str());
+            data[i].value = makeString(std::move(pair.second));
+            i++;
+        }
+    } catch (...) {
+        // data[i] may hold only a field; the rest is null, which free and SWSSString_free accept
+        for (size_t j = 0; j <= i; j++) {
+            free(const_cast<char *>(data[j].field));
+            SWSSString_free(data[j].value);
+        }
+        delete[] data;
+        throw;
     }
 
     SWSSFieldValueArray out;
@@ -203,9 +216,10 @@ static inline SWSSKeyOperation makeKeyOperation(std::string &op) {
 
 static inline SWSSKeyOpFieldValues makeKeyOpFieldValues(swss::KeyOpFieldsValuesTuple &&in) {
     SWSSKeyOpFieldValues out;
-    out.key = strdup(kfvKey(in).c_str());
     out.operation = makeKeyOperation(kfvOp(in));
     out.fieldValues = makeFieldValueArray(kfvFieldsValues(in));
+    // strdup last: it can't throw, so nothing leaks if the calls above do
+    out.key = strdup(kfvKey(in).c_str());
     return out;
 }
 
@@ -220,15 +234,20 @@ template <class T> static inline T &getReference(std::shared_ptr<T> &t) {
 // T is anything that has a .size() method and which can be iterated over for
 // swss::KeyOpFieldValuesTuple, eg vector or deque
 template <class T> static inline SWSSKeyOpFieldValuesArray makeKeyOpFieldValuesArray(T &&in) {
-    SWSSKeyOpFieldValues *data = new SWSSKeyOpFieldValues[in.size()];
+    SWSSKeyOpFieldValuesArray out{};
+    out.data = new SWSSKeyOpFieldValues[in.size()]();
 
-    size_t i = 0;
-    for (auto &kfv : in)
-        data[i++] = makeKeyOpFieldValues(std::move(getReference(kfv)));
+    try {
+        for (auto &kfv : in) {
+            out.data[out.len] = makeKeyOpFieldValues(std::move(getReference(kfv)));
+            ++out.len;
+        }
+    } catch (...) {
+        // A table with a null name frees exactly the entries array.
+        SWSSConfigTable_free(SWSSConfigTable{nullptr, out});
+        throw;
+    }
 
-    SWSSKeyOpFieldValuesArray out;
-    out.len = (uint64_t)in.size();
-    out.data = data;
     return out;
 }
 
