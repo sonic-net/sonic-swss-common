@@ -257,3 +257,45 @@ The C interface provides `SWSSDBConnector_new_named_with_auth`,
 `SWSSDBConnector_new_keyed_with_auth`, `SWSSSonicV2Connector_new_with_auth` and
 `SWSSConfigDBConnector_new_with_auth`. Rust exposes corresponding `new_with_auth`
 constructors. Existing entry points keep native authentication disabled.
+
+## Bazel-only merge queue
+
+`Merge readiness` preserves the existing required PR checks, including their
+configured app bindings, but requires only `Bazel queue validation` on
+`gh-readonly-queue/master/*` commits. The queue check succeeds only after every
+job in the existing Bazel workflow succeeds; skipped, cancelled, missing, or
+failed jobs do not pass. Bazel remains optional on ordinary PRs.
+
+The trusted reporter runs from the default branch, never from PR or queue
+code. It checks both PR-head and test-merge results, preferring matching
+test-merge results when present, and reconciles on check/status events,
+relevant workflow completion, and every 15 minutes. Existing PR pipelines,
+tests, coverage reporting, Semgrep, and CodeQL remain unchanged. Queue refs
+do not run those legacy pipelines or scans; no coverage-app changes are needed.
+
+### Administrator activation after merging
+
+1. Run the `Merge readiness` workflow on `master` and verify its status on an
+   existing PR. The new trusted workflow cannot be exercised from this fork PR.
+2. In **every** branch protection and ruleset applying to `master`, replace
+   the individual required-status entries with only `Merge readiness`, using
+   GitHub Actions as the expected source. Keeping the old individual entries
+   would make the queue wait for checks that intentionally do not run there.
+3. Preserve required reviews and other non-CI protections, then enable
+   **Require merge queue**. Use a status-check timeout that accommodates the
+   longest existing Bazel job plus runner waiting and reporter reconciliation.
+4. Exclude `refs/heads/gh-readonly-queue/master/*` from unrelated broad
+   branch-lifecycle rulesets, or provide a suitable queue bypass, so GitHub can
+   create, update, and delete its temporary refs.
+
+Azure CI must honor the YAML branch filters, not an override that includes
+queue refs.
+
+Keep `PR_CHECKS` in `.github/scripts/merge_readiness.py` synchronized with
+future changes to the mandatory PR policy. This is aggregate enforcement:
+the original individual required-status settings must be replaced, not retained.
+
+When adding Bazel jobs, also update `queue-validation.needs` in
+`.github/workflows/bazel.yml` so the queue gate still requires all of them.
+
+Recommended queue status-check timeout: **180 minutes**.
