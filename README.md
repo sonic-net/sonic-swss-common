@@ -269,7 +269,11 @@ failed jobs do not pass. Bazel remains optional on ordinary PRs.
 The trusted reporter runs from the default branch, never from PR or queue
 code. It checks both PR-head and test-merge results, preferring matching
 test-merge results when present, and reconciles on check/status events,
-relevant workflow completion, and every 15 minutes. Existing PR pipelines,
+relevant workflow events. Only the event's affected PRs or queue SHA are
+reconciled; there are no scheduled or full-repository scans. Manual runs
+require a `pull_request` number; rerun the relevant CI workflow to retry
+queue reconciliation. Concurrency is scoped to the event SHA or manual
+PR so unrelated events cannot replace pending runs. Existing PR pipelines,
 tests, coverage reporting, Semgrep, and CodeQL remain unchanged. Queue refs
 do not run those legacy pipelines or scans; no coverage-app changes are needed.
 
@@ -281,21 +285,21 @@ existing required checks or activate aggregate enforcement until a separately
 trusted reporter identity is configured. This decision is deferred; the steps
 below describe the intended rollout, not permission to activate it now.
 
-Shared-head evaluations combine test-merge results conservatively into one status.
+PRs associated with the same event combine test-merge results conservatively.
 Actions checks are bound to their workflow, and independent producers
 cannot mask failures. PR reconciliation failures revoke known PR-head statuses without invalidating
 independently evaluated queue commits; queue errors are isolated per SHA.
 Event PR metadata and an independent associated-PR lookup identify affected
-heads before repository-wide discovery, including test-merge-to-head mapping.
+heads without repository-wide discovery, including test-merge-to-head mapping.
 Queue readiness requires the latest Bazel merge-group run/attempt to complete
 successfully and all configured gates to pass; unfinished or missing gates
 cannot reuse an earlier run's success. Run metadata is rechecked after reading
-the latest jobs. A SHA that is simultaneously a PR head and queue commit is
-blocked because one status cannot represent both policies independently.
+the latest jobs. A queue SHA also identified as a PR head in the event payload is blocked
+because one status cannot represent both policies independently.
 Revocation remains best effort if all target discovery or status writes fail.
 
-1. Run the `Merge readiness` workflow on `master` and verify its status on an
-   existing PR. The new trusted workflow cannot be exercised from this fork PR.
+1. Run the `Merge readiness` workflow on `master` with a `pull_request`
+   number and verify its status on that PR. The new trusted workflow cannot be exercised from this fork PR.
 2. In **every** branch protection and ruleset applying to `master`, replace
    the individual required-status entries with only `Merge readiness`, using
    GitHub Actions as the expected source. Keeping the old individual entries
