@@ -283,8 +283,16 @@ below describe the intended rollout, not permission to activate it now.
 
 Shared-head evaluations combine test-merge results conservatively into one status.
 Actions checks are bound to their workflow, and independent producers
-cannot mask failures. CI read errors revoke known statuses, with event targets
-marked pending first. Revocation cannot be guaranteed if status writes also fail.
+cannot mask failures. PR reconciliation failures revoke known PR-head statuses without invalidating
+independently evaluated queue commits; queue errors are isolated per SHA.
+Event PR metadata and an independent associated-PR lookup identify affected
+heads before repository-wide discovery, including test-merge-to-head mapping.
+Queue readiness requires the latest Bazel merge-group run/attempt to complete
+successfully and all configured gates to pass; unfinished or missing gates
+cannot reuse an earlier run's success. Run metadata is rechecked after reading
+the latest jobs. A SHA that is simultaneously a PR head and queue commit is
+blocked because one status cannot represent both policies independently.
+Revocation remains best effort if all target discovery or status writes fail.
 
 1. Run the `Merge readiness` workflow on `master` and verify its status on an
    existing PR. The new trusted workflow cannot be exercised from this fork PR.
