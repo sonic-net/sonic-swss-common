@@ -268,12 +268,14 @@ failed jobs do not pass. Bazel remains optional on ordinary PRs.
 
 The trusted reporter runs from the default branch, never from PR or queue
 code. It checks both PR-head and test-merge results, preferring matching
-test-merge results when present, and reconciles on check/status events,
-relevant workflow events. Only the event's affected PRs or queue SHA are
+test-merge results per producer when present, and reconciles on
+check/status and relevant workflow events. Head results from producers
+absent on the test-merge commit remain required. Only the event's affected PRs or queue SHA are
 reconciled; there are no scheduled or full-repository scans. Manual runs
 require a `pull_request` number; rerun the relevant CI workflow to retry
-queue reconciliation. Concurrency is scoped to the event SHA or manual
-PR so unrelated events cannot replace pending runs. Existing PR pipelines,
+queue reconciliation. A read-only job resolves the publication SHAs first. Report jobs serialize
+fresh evaluation and publication by destination SHA across PR-head,
+test-merge, and manual events, with independent jobs for unrelated SHAs. Existing PR pipelines,
 tests, coverage reporting, Semgrep, and CodeQL remain unchanged. Queue refs
 do not run those legacy pipelines or scans; no coverage-app changes are needed.
 
@@ -294,7 +296,8 @@ heads without repository-wide discovery, including test-merge-to-head mapping.
 Queue readiness requires the latest Bazel merge-group run/attempt to complete
 successfully and all configured gates to pass; unfinished or missing gates
 cannot reuse an earlier run's success. Run metadata is rechecked after reading
-the latest jobs. A queue SHA also identified as a PR head in the event payload is blocked
+the latest jobs. Delayed events from older executions cannot override
+verified completion of the current run. A queue SHA also identified as a PR head in the event payload is blocked
 because one status cannot represent both policies independently.
 Revocation remains best effort if all target discovery or status writes fail.
 
