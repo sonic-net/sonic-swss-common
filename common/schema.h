@@ -133,6 +133,7 @@ namespace swss {
 #define APP_VNET_MONITOR_TABLE_NAME          "VNET_MONITOR_TABLE"
 
 #define APP_L2_NEXTHOP_GROUP_TABLE_NAME      "L2_NEXTHOP_GROUP_TABLE"
+#define APP_BP_PROTECTION_BINDING_TABLE_NAME "EVPN_ES_BACKUP_NHG_TABLE"
 #define APP_OTN_ATTENUATOR_TABLE_NAME        "OTN_ATTENUATOR_TABLE"
 #define APP_OTN_OA_TABLE_NAME                "OTN_OA_TABLE"
 
@@ -356,6 +357,11 @@ removed later.
 To check how many tables are defined in cfg_schema.h, check common/cfg_schema.h
 after libswsscommon deb make.
 */
+// The bridge-port protection YANG model is installed by sonic-buildimage;
+// standalone swss-common builds need this fallback until cfg_schema.h has it.
+#ifndef CFG_BRIDGE_PORT_PROTECTION_TABLE_NAME
+#define CFG_BRIDGE_PORT_PROTECTION_TABLE_NAME "BRIDGE_PORT_PROTECTION"
+#endif
 #define CFG_PORT_CABLE_LEN_TABLE_NAME "CABLE_LENGTH"
 #define CFG_SEND_TO_INGRESS_PORT_TABLE_NAME  "SEND_TO_INGRESS_PORT"
 #define CFG_GEARBOX_TABLE_NAME           "GEARBOX"
@@ -514,6 +520,7 @@ after libswsscommon deb make.
 #define STATE_FLOW_COUNTER_CAPABILITY_TABLE_NAME    "FLOW_COUNTER_CAPABILITY_TABLE"
 
 #define STATE_VNET_MONITOR_TABLE_NAME          "VNET_MONITOR_TABLE"
+#define STATE_BRIDGE_PORT_PROTECTION_TABLE_NAME "BRIDGE_PORT_PROTECTION_STATE"
 
 #define STATE_BGP_SESSION_TRACKER_TABLE_NAME        "BGP_SESSION_TRACKER_TABLE"
 #define STATE_LINK_STATE_TRACKER_TABLE_NAME         "LINK_STATE_TRACKER_TABLE"
