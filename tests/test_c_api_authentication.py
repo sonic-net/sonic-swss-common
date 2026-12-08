@@ -101,7 +101,10 @@ def test_c_rejected_credentials(protected, api):
 
 def test_rust_authentication(config_metadata):
     target = Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
-    binaries = [p for p in (target / 'debug/deps').glob('authentication-*')
+    # Newer Cargo versions put test executables under build/<package>/<hash>/out.
+    binaries = [p for pattern in ('debug/deps/authentication-*',
+                                  'debug/build/swss-common/*/out/authentication-*')
+                for p in target.glob(pattern)
                 if p.is_file() and os.access(p, os.X_OK)]
     assert binaries, 'Run cargo test --workspace --all-features before this suite'
     binary = max(binaries, key=lambda p: p.stat().st_mtime)

@@ -21,7 +21,12 @@ SWSSResult SWSSEventPublisher_new(const char *event_source, SWSSEventPublisher *
         if (handle == nullptr) {
             throw std::runtime_error("Failed to initialize event publisher");
         }
-        *outPublisher = new SWSSEventPublisherOpaque(handle);
+        try {
+            *outPublisher = new SWSSEventPublisherOpaque(handle);
+        } catch (...) {
+            events_deinit_publisher(handle);
+            throw;
+        }
     });
 }
 
