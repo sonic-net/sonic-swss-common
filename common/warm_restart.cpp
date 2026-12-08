@@ -35,14 +35,6 @@ WarmStart &WarmStart::getInstance(void)
 void WarmStart::initialize(const std::string &app_name,
                            const std::string &docker_name,
                            unsigned int db_timeout,
-                           bool isTcpConn)
-{
-    initialize(app_name, docker_name, db_timeout, isTcpConn, false);
-}
-
-void WarmStart::initialize(const std::string &app_name,
-                           const std::string &docker_name,
-                           unsigned int db_timeout,
                            bool isTcpConn,
                            bool authenticate)
 {

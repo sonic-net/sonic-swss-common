@@ -82,8 +82,6 @@ public:
     static void setMinPrio(Priority prio);
     static Priority getMinPrio();
 
-#ifdef SWIG
-    // A single signature preserves keyword arguments in the Python bindings.
     static void linkToDbWithOutput(
             const std::string& dbName,
             const PriorityChangeNotify& prioNotify,
@@ -91,32 +89,11 @@ public:
             const OutputChangeNotify& outputNotify,
             const std::string& defOutput,
             bool authenticate = false);
+
     static void linkToDb(const std::string& dbName, const PriorityChangeNotify& notify,
                          const std::string& defPrio, bool authenticate = false);
-    static void linkToDbNative(const std::string& dbName, const char * defPrio="NOTICE", bool authenticate = false);
-#else
-    // Keep the original overloads for binaries linked before writer authentication was added.
-    static void linkToDbWithOutput(
-            const std::string& dbName,
-            const PriorityChangeNotify& prioNotify,
-            const std::string& defPrio,
-            const OutputChangeNotify& outputNotify,
-            const std::string& defOutput);
-    static void linkToDbWithOutput(
-            const std::string& dbName,
-            const PriorityChangeNotify& prioNotify,
-            const std::string& defPrio,
-            const OutputChangeNotify& outputNotify,
-            const std::string& defOutput,
-            bool authenticate);
-
-    static void linkToDb(const std::string& dbName, const PriorityChangeNotify& notify, const std::string& defPrio);
-    static void linkToDb(const std::string& dbName, const PriorityChangeNotify& notify,
-                         const std::string& defPrio, bool authenticate);
     // Must be called after all linkToDb to start select from DB
-    static void linkToDbNative(const std::string& dbName, const char * defPrio="NOTICE");
-    static void linkToDbNative(const std::string& dbName, const char * defPrio, bool authenticate);
-#endif
+    static void linkToDbNative(const std::string& dbName, const char * defPrio="NOTICE", bool authenticate = false);
     static void restartLogger();
     void write(Priority prio, const char *fmt, ...)
 #ifdef __GNUC__
