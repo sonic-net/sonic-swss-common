@@ -1,5 +1,7 @@
 bin_PROGRAMS += tests/tests
 
+EXTRA_DIST += tests/c_api_exception_leak_test.cpp tests/run-c-api-exception-leak-test.sh
+
 CFLAGS_GTEST =
 LDADD_GTEST = -L/usr/src/gtest -lgtest -lgtest_main -lgmock -lgmock_main
 

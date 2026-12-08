@@ -139,6 +139,7 @@ void SWSSConfigMap_free(SWSSConfigMap config);
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -176,6 +177,13 @@ static inline SWSSString makeString(std::string &&s) {
     return (struct SWSSStringOpaque *)data_s;
 }
 
+static inline char *checkedStrdup(const char *s, char *(*duplicate)(const char *) = strdup) {
+    char *result = duplicate(s);
+    if (!result)
+        throw std::bad_alloc();
+    return result;
+}
+
 // T is anything that has a .size() method and which can be iterated over for pair<string, string>
 // eg vector<pair<string, string>>
 template <class T> static inline SWSSFieldValueArray makeFieldValueArray(T &&in) {
@@ -184,7 +192,7 @@ template <class T> static inline SWSSFieldValueArray makeFieldValueArray(T &&in)
     size_t i = 0;
     try {
         for (auto &pair : in) {
-            data[i].field = strdup(pair.first.c_str());
+            data[i].field = checkedStrdup(pair.first.c_str());
             data[i].value = makeString(std::move(pair.second));
             i++;
         }
@@ -215,11 +223,15 @@ static inline SWSSKeyOperation makeKeyOperation(std::string &op) {
 }
 
 static inline SWSSKeyOpFieldValues makeKeyOpFieldValues(swss::KeyOpFieldsValuesTuple &&in) {
-    SWSSKeyOpFieldValues out;
+    SWSSKeyOpFieldValues out{};
     out.operation = makeKeyOperation(kfvOp(in));
-    out.fieldValues = makeFieldValueArray(kfvFieldsValues(in));
-    // strdup last: it can't throw, so nothing leaks if the calls above do
-    out.key = strdup(kfvKey(in).c_str());
+    out.key = checkedStrdup(kfvKey(in).c_str());
+    try {
+        out.fieldValues = makeFieldValueArray(kfvFieldsValues(in));
+    } catch (...) {
+        free(const_cast<char *>(out.key));
+        throw;
+    }
     return out;
 }
 
@@ -255,8 +267,15 @@ static inline SWSSStringArray makeStringArray(std::vector<std::string> &&in) {
     const char **data = new const char*[in.size()];
 
     size_t i = 0;
-    for (std::string &s : in)
-        data[i++] = strdup(s.c_str());
+    try {
+        for (std::string &s : in)
+            data[i++] = checkedStrdup(s.c_str());
+    } catch (...) {
+        for (size_t j = 0; j < i; ++j)
+            free(const_cast<char *>(data[j]));
+        delete[] data;
+        throw;
+    }
 
     SWSSStringArray out;
     out.len = (uint64_t)in.size();

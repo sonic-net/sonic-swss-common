@@ -99,6 +99,10 @@ struct SWSSStringManager {
     }
 };
 
+TEST(c_api, StrdupFailureThrows) {
+    EXPECT_THROW(checkedStrdup("field", [](const char *) -> char * { return nullptr; }), bad_alloc);
+}
+
 TEST(c_api, FieldValueArrayCleansUpAfterConversionThrows) {
     struct FieldName {
         const char *name;

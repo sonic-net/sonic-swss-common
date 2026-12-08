@@ -70,7 +70,7 @@ SWSSResult SWSSConfigDBConnector_get_table(SWSSConfigDBConnector configDb, const
 
             for (auto &entry : table_map) {
                 SWSSKeyOpFieldValues &kfv_entry = out.data[out.len];
-                kfv_entry.key = strdup(entry.first.c_str());
+                kfv_entry.key = checkedStrdup(entry.first.c_str());
                 ++out.len;
                 kfv_entry.operation = SWSSKeyOperation_SET; // ConfigDB entries are always SET operations
 
@@ -148,7 +148,7 @@ SWSSResult SWSSConfigDBConnector_get_config(SWSSConfigDBConnector configDb, SWSS
                 // entries.len only counts entries that are safe to free.
                 config_tables.push_back(SWSSConfigTable{});
                 SWSSConfigTable &config_table = config_tables.back();
-                config_table.table_name = strdup(table_entry.first.c_str());
+                config_table.table_name = checkedStrdup(table_entry.first.c_str());
 
                 // Convert map<string, map<string, string>> to SWSSKeyOpFieldValuesArray
                 SWSSKeyOpFieldValues *entries = new SWSSKeyOpFieldValues[table_entry.second.size()]();
@@ -156,7 +156,7 @@ SWSSResult SWSSConfigDBConnector_get_config(SWSSConfigDBConnector configDb, SWSS
 
                 for (auto &key_entry : table_entry.second) {
                     SWSSKeyOpFieldValues &kfv_entry = entries[config_table.entries.len];
-                    kfv_entry.key = strdup(key_entry.first.c_str());
+                    kfv_entry.key = checkedStrdup(key_entry.first.c_str());
                     ++config_table.entries.len;
                     kfv_entry.operation = SWSSKeyOperation_SET; // Config entries are always SET operations
 

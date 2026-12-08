@@ -117,6 +117,7 @@ jobs:
         ./build-env/configure-redis-for-tests.sh
 
         ./tests/tests
+        bash tests/run-c-api-exception-leak-test.sh
         redis-cli FLUSHALL
         pytest-3 --cov=. --cov-report=xml
         [ -f coverage.xml ] && mv coverage.xml tests/coverage.xml
