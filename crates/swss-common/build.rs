@@ -12,7 +12,11 @@ fn main() {
     if let Some(bindings) = env::var_os("SWSS_COMMON_BINDINGS") {
         println!("cargo:rerun-if-changed={}", Path::new(&bindings).display());
         let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
-        fs::copy(&bindings, &out_path).expect("copying SWSS_COMMON_BINDINGS");
+        // Write the bytes rather than fs::copy, which also copies the source's
+        // permissions: Bazel outputs are read-only, and a read-only bindings.rs
+        // in OUT_DIR fails the next build that reuses that OUT_DIR.
+        let contents = fs::read(&bindings).expect("reading SWSS_COMMON_BINDINGS");
+        fs::write(&out_path, contents).expect("writing SWSS_COMMON_BINDINGS to OUT_DIR");
         return;
     }
 
