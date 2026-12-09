@@ -23,7 +23,12 @@ lazy_static.workspace = true
 tracing-subscriber.workspace = true
 
 [build-dependencies]
-bindgen = "0.73.0"
+# bindgen 0.73.1 and 0.73.2 accept syn 2 with prettyplease 0.2 or syn 3 with 0.3
+# independently, but only build when both are on the same major
+# (rust-lang/rust-bindgen#3551). 0.73.0 requires syn 3 and prettyplease 0.3, so
+# crates that build this one with their own Cargo.lock resolve a matching pair.
+# Move off the exact pin once bindgen ships the fix.
+bindgen = "=0.73.0"
 
 [dev-dependencies]
 swss-common-testing = { path = "../swss-common-testing" }
