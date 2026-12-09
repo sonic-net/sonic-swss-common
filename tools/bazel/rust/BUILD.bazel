@@ -50,3 +50,11 @@ rust_test(
 )
 
 exports_files(["swss_common_4b86a770.BUILD.bazel"])
+
+exports_files(
+    [
+        "shared_serde_test.rs",
+        "testing_interface_test.rs",
+    ],
+    visibility = ["//tools/bazel/own_rust:__pkg__"],
+)

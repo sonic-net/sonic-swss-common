@@ -4,6 +4,18 @@ use std::{
 };
 
 fn main() {
+    // A Bazel consumer that compiles this crate from its own Cargo.lock passes the
+    // bindings that Common's Bazel module generated from the same C API headers.
+    // Bazel links libswsscommon itself, so skip bindgen and the link line. Cargo
+    // and Debian builds leave SWSS_COMMON_BINDINGS unset and take the path below.
+    println!("cargo:rerun-if-env-changed=SWSS_COMMON_BINDINGS");
+    if let Some(bindings) = env::var_os("SWSS_COMMON_BINDINGS") {
+        println!("cargo:rerun-if-changed={}", Path::new(&bindings).display());
+        let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
+        fs::copy(&bindings, &out_path).expect("copying SWSS_COMMON_BINDINGS");
+        return;
+    }
+
     let header_paths = match env::var_os("SWSS_COMMON_REPO") {
         // if SWSS_COMMON_REPO is specified, we will build this library based on the files found in the repo
         Some(path_string) => {

@@ -1,0 +1,116 @@
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+# Common's Rust crate and tests built from Common's own Cargo.lock
+# (@swss_common_crates), the graph Cargo builds. The public //crates targets
+# stay on @sonic_rust_deps until every consumer compiles Common's crate from
+# its own Cargo.lock; then those targets move to this graph and this package
+# goes away.
+_COMMON = "//crates/swss-common"
+
+_DEPS = ["@swss_common_crates//:" + n for n in [
+    "getset",
+    "lazy_static",
+    "libc",
+    "serde",
+    "tracing-subscriber",
+]]
+
+rust_library(
+    name = "swss_common",
+    srcs = [_COMMON + ":rust_srcs"],
+    compile_data = [_COMMON + ":bindings_dir"],
+    crate_name = "swss_common",
+    crate_root = _COMMON + ":src/lib.rs",
+    edition = "2021",
+    link_deps = ["//:libswsscommon_shared"],
+    rustc_env = {"OUT_DIR": "$(execpath %s:bindings_dir)" % _COMMON},
+    rustc_flags = ["-Cdebuginfo=2"],
+    version = "0.1.0",
+    deps = _DEPS,
+)
+
+rust_library(
+    name = "swss_common_async",
+    srcs = [_COMMON + ":rust_srcs"],
+    compile_data = [_COMMON + ":bindings_dir"],
+    crate_features = ["async"],
+    crate_name = "swss_common",
+    crate_root = _COMMON + ":src/lib.rs",
+    edition = "2021",
+    link_deps = ["//:libswsscommon_shared"],
+    rustc_env = {"OUT_DIR": "$(execpath %s:bindings_dir)" % _COMMON},
+    rustc_flags = ["-Cdebuginfo=2"],
+    version = "0.1.0",
+    deps = _DEPS + ["@swss_common_crates//:tokio"],
+)
+
+[rust_library(
+    name = "swss_common_testing" + suffix,
+    srcs = ["//crates/swss-common-testing:src/lib.rs"],
+    crate_name = "swss_common_testing",
+    crate_root = "//crates/swss-common-testing:src/lib.rs",
+    edition = "2021",
+    version = "0.1.0",
+    deps = [
+        ":swss_common" + suffix,
+        "@swss_common_crates//:lazy_static",
+        "@swss_common_crates//:rand",
+    ],
+) for suffix in [
+    "",
+    "_async",
+]]
+
+rust_test(
+    name = "swss_common_test",
+    crate = ":swss_common",
+    experimental_use_cc_common_link = 1,
+)
+
+rust_test(
+    name = "swss_common_async_test",
+    crate = ":swss_common_async",
+    experimental_use_cc_common_link = 1,
+)
+
+rust_test(
+    name = "shared_serde_test",
+    srcs = ["//tools/bazel/rust:shared_serde_test.rs"],
+    crate_root = "//tools/bazel/rust:shared_serde_test.rs",
+    edition = "2021",
+    experimental_use_cc_common_link = 1,
+    deps = [
+        ":swss_common",
+        "@swss_common_crates//:serde",
+        "@swss_common_crates//:serde_core_lib",
+    ],
+)
+
+rust_test(
+    name = "testing_interface_test",
+    srcs = ["//tools/bazel/rust:testing_interface_test.rs"],
+    crate_root = "//tools/bazel/rust:testing_interface_test.rs",
+    edition = "2021",
+    experimental_use_cc_common_link = 1,
+    deps = [
+        ":swss_common",
+        ":swss_common_testing",
+        "@swss_common_crates//:serde",
+    ],
+)
+
+rust_test(
+    name = "async_testing_interface_test",
+    srcs = ["//tools/bazel/rust:testing_interface_test.rs"],
+    crate_features = ["async"],
+    crate_root = "//tools/bazel/rust:testing_interface_test.rs",
+    edition = "2021",
+    experimental_use_cc_common_link = 1,
+    deps = [
+        ":swss_common_async",
+        ":swss_common_testing_async",
+        "@swss_common_crates//:serde",
+        "@swss_common_crates//:tokio",
+    ],
+)

@@ -31,3 +31,8 @@ rust_library(
         "@sonic_rust_deps//:rand",
     ],
 )
+
+exports_files(
+    ["src/lib.rs"],
+    visibility = ["//tools/bazel/own_rust:__pkg__"],
+)
