@@ -8,6 +8,7 @@
 #include <sstream>
 #include <iomanip>
 #include <stdexcept>
+#include <memory>
 #include <system_error>
 #include "schema.h"
 #include "select.h"
@@ -127,8 +128,10 @@ void Logger::linkToDbWithOutput(
     // Initialize internal DB with observer
     logger.m_settingChangeObservers.insert(std::make_pair(dbName, std::make_pair(prioNotify, outputNotify)));
 
-    DBConnector db("CONFIG_DB", 0, false, "", authenticate);
-    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
+    auto db = authenticate
+        ? std::make_unique<DBConnector>("CONFIG_DB", 0, false, "", true)
+        : std::make_unique<DBConnector>("CONFIG_DB", 0);
+    swss::Table table(db.get(), CFG_LOGGER_TABLE_NAME);
     SWSS_LOG_DEBUG("Component %s register to logger", dbName.c_str());
 
     std::string prio, output;
