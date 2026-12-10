@@ -62,6 +62,7 @@ stamp-h1
 ###############
 common/swssloglevel
 tests/tests
+tests/c_api_exception_leak_test
 sonic-db-cli/sonic-db-cli
 
 # Bazel Build System #
