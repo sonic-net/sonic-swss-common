@@ -117,7 +117,7 @@ jobs:
         ./build-env/configure-redis-for-tests.sh
 
         ./tests/tests
-        bash tests/run-c-api-exception-leak-test.sh
+        ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=exitcode=23 make check
         redis-cli FLUSHALL
         pytest-3 --cov=. --cov-report=xml
         [ -f coverage.xml ] && mv coverage.xml tests/coverage.xml
