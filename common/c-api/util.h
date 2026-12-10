@@ -268,8 +268,10 @@ static inline SWSSStringArray makeStringArray(std::vector<std::string> &&in) {
 
     size_t i = 0;
     try {
-        for (std::string &s : in)
-            data[i++] = checkedStrdup(s.c_str());
+        for (std::string &s : in) {
+            data[i] = checkedStrdup(s.c_str());
+            ++i;
+        }
     } catch (...) {
         for (size_t j = 0; j < i; ++j)
             free(const_cast<char *>(data[j]));

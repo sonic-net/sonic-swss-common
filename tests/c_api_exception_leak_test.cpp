@@ -72,5 +72,14 @@ int main() {
     } catch (const bad_alloc &) {
         duplication_threw = true;
     }
-    return field_threw && operation_threw && duplication_threw ? 0 : 1;
+
+    bool string_array_threw = false;
+    vector<string> strings = {"first_string", "fault_field"};
+    try {
+        auto result = makeStringArray(std::move(strings));
+        SWSSStringArray_free(result);
+    } catch (const bad_alloc &) {
+        string_array_threw = true;
+    }
+    return field_threw && operation_threw && duplication_threw && string_array_threw ? 0 : 1;
 }
