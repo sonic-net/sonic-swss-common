@@ -30,6 +30,19 @@ public:
     bool hget(const std::vector<std::string> &luaKeys,
               const std::string &field, std::string &value);
 
+#ifndef SWIG
+    // Same as get()/hget(), but run on the caller's connection instead of opening a new one.
+    static bool get(DBConnector *db, const TableBase &table, const std::string &lua,
+                    const std::vector<std::string> &luaArgv,
+                    const std::vector<std::string> &luaKeys,
+                    std::vector<FieldValueTuple> &values);
+
+    static bool hget(DBConnector *db, const TableBase &table, const std::string &lua,
+                     const std::vector<std::string> &luaArgv,
+                     const std::vector<std::string> &luaKeys,
+                     const std::string &field, std::string &value);
+#endif
+
 private:
     std::unique_ptr<DBConnector> m_db;
     std::string m_lua;
