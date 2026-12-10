@@ -163,6 +163,30 @@ def test_DBConnectorRedisClientName():
     assert db.getClientName() == client_name
 
 
+def test_DBConnectorSetTimeout():
+    db = swsscommon.DBConnector("APPL_DB", 0, True)
+    tbl = swsscommon.Table(db, "TEST_TIMEOUT")
+
+    # Set a 2-second read/write timeout
+    db.setTimeout(2000)
+
+    # Normal operation should still work within the timeout
+    fvs = swsscommon.FieldValuePairs([("field1", "value1")])
+    tbl.set("key1", fvs)
+    status, fvs = tbl.get("key1")
+    assert status == True
+
+    # Reset to infinite (0)
+    db.setTimeout(0)
+
+    # Normal operation should still work after reset
+    status, fvs = tbl.get("key1")
+    assert status == True
+
+    # Cleanup
+    tbl._del("key1")
+
+
 def test_SelectMemoryLeak():
     N = 50000
     def table_set(t, state):

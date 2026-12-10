@@ -343,6 +343,26 @@ TEST(DBConnector, RedisClientName)
     EXPECT_EQ(db.getClientName(), client_name);
 }
 
+TEST(DBConnector, setTimeout)
+{
+    DBConnector db("TEST_DB", 0, true);
+    Table t(&db, "TEST_TIMEOUT");
+
+    db.setTimeout(2000);
+
+    t.hset("key1", "field1", "value1");
+    string value_got;
+    ASSERT_TRUE(t.hget("key1", "field1", value_got));
+    EXPECT_EQ("value1", value_got);
+
+    db.setTimeout(0);
+
+    ASSERT_TRUE(t.hget("key1", "field1", value_got));
+    EXPECT_EQ("value1", value_got);
+
+    t.hdel("key1", "field1");
+}
+
 TEST(DBConnector, DBInterface)
 {
     DBConnector statsDb("TEST_DB", 0, true);
