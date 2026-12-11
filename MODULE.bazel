@@ -110,6 +110,27 @@ register_toolchains(
     dev_dependency = True,
 )
 
+# Common's own Rust targets and tests (//tools/bazel/own_rust) read Common's
+# Cargo.toml and Cargo.lock, as Cargo does. Root only: a consuming module never
+# evaluates this hub, and compiles Common's crate from its own Cargo.lock.
+own_crate = use_extension("@rules_rs//rs:extensions.bzl", "crate", dev_dependency = True)
+own_crate.annotation(
+    crate = "serde_core",
+    extra_aliased_targets = {"serde_core_lib": "serde_core"},
+    repositories = ["swss_common_crates"],
+)
+own_crate.from_cargo(
+    name = "swss_common_crates",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    platform_triples = [
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ],
+    use_legacy_rules_rust_platforms = True,
+)
+use_repo(own_crate, "swss_common_crates")
+
 # The actual dependencies are listed in sonic-build-infra, and re-exported.
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
 

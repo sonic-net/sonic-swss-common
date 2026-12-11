@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
+# Checks for a repository whose Bazel build reads its own Cargo.lock and
+# compiles Common's Rust crate inside that graph. Consumers run them with
+# `bazel run @sonic_swss_common//tools/bazel/rust_graph:<name> -- ...`.
+py_binary(
+    name = "one_graph",
+    srcs = ["one_graph.py"],
+    main = "one_graph.py",
+    visibility = ["//visibility:public"],
+)
+
+py_binary(
+    name = "common_rev",
+    srcs = ["common_rev.py"],
+    main = "common_rev.py",
+    visibility = ["//visibility:public"],
+)

@@ -19,6 +19,9 @@ rust_bindgen(
     bindgen_flags = ["--with-derive-partialeq"],
     cc_lib = ":c_api_bindgen_input",
     header = ":c_api_header",
+    # A consumer that compiles this crate from its own Cargo.lock passes
+    # bindings.rs to build.rs through SWSS_COMMON_BINDINGS.
+    visibility = ["//visibility:public"],
 )
 
 # Keep the generated bindings available to consumers that need the raw C API.
@@ -99,4 +102,16 @@ alias(
 exports_files(
     ["locked_source.bzl"],
     visibility = ["//visibility:public"],
+)
+
+# Sources for the targets on Common's own Cargo graph in //tools/bazel/own_rust.
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//tools/bazel/own_rust:__pkg__"],
+)
+
+exports_files(
+    ["src/lib.rs"],
+    visibility = ["//tools/bazel/own_rust:__pkg__"],
 )

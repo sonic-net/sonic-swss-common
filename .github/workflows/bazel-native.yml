@@ -163,6 +163,15 @@ jobs:
           //tools/bazel/rust:async_testing_interface_test
           //tools/bazel/rust:shared_serde_test
           //tools/bazel/rust/locked_source_test:caller_test
+          //tools/bazel/own_rust:swss_common
+          //tools/bazel/own_rust:swss_common_async
+          //tools/bazel/own_rust:swss_common_testing
+          //tools/bazel/own_rust:swss_common_testing_async
+          //tools/bazel/own_rust:swss_common_test
+          //tools/bazel/own_rust:swss_common_async_test
+          //tools/bazel/own_rust:shared_serde_test
+          //tools/bazel/own_rust:testing_interface_test
+          //tools/bazel/own_rust:async_testing_interface_test
           //dist:libswsscommon_sdk
           //dist:libswsscommon_sdk_test
           //:runtime_packages.json
@@ -277,6 +286,15 @@ jobs:
           //tools/bazel/rust:async_testing_interface_test
           //tools/bazel/rust:shared_serde_test
           //tools/bazel/rust/locked_source_test:caller_test
+          //tools/bazel/own_rust:swss_common
+          //tools/bazel/own_rust:swss_common_async
+          //tools/bazel/own_rust:swss_common_testing
+          //tools/bazel/own_rust:swss_common_testing_async
+          //tools/bazel/own_rust:swss_common_test
+          //tools/bazel/own_rust:swss_common_async_test
+          //tools/bazel/own_rust:shared_serde_test
+          //tools/bazel/own_rust:testing_interface_test
+          //tools/bazel/own_rust:async_testing_interface_test
           //dist:libswsscommon_sdk
           //dist:libswsscommon_sdk_test
           //:runtime_packages.json
@@ -340,6 +358,25 @@ jobs:
             bazel-bin/pyext/swsscommon_pkg.tar.gz \
             bazel-bin/pyext/swsscommon_pkg.debug_symbols.tar \
             artifacts/no-yang/
+
+      - name: Check that the own Rust targets use one crate graph
+        shell: bash
+        run: |
+          # Every Rust library in these tests must come from Common's own
+          # Cargo.lock hub, with one serde_core and at most one tokio.
+          python3 -B -m unittest discover -s tools/bazel/rust_graph -p '*_test.py' -v
+          yang=--//tools/bazel:yang_modules=${{ matrix.yang == 'enabled' && 'True' || 'False' }}
+          graph_args=()
+          for arg in $BAZEL_ARGS "$yang"; do
+            graph_args+=("--bazel-arg=$arg")
+          done
+          bazel run $BAZEL_ARGS "$yang" //tools/bazel/rust_graph:one_graph -- \
+            --hub swss_common_crates "${graph_args[@]}" \
+            //tools/bazel/own_rust:swss_common_test \
+            //tools/bazel/own_rust:swss_common_async_test \
+            //tools/bazel/own_rust:shared_serde_test \
+            //tools/bazel/own_rust:testing_interface_test \
+            //tools/bazel/own_rust:async_testing_interface_test
 
       - name: Test the installed Common and CLI libraries
         shell: bash
