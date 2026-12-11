@@ -357,11 +357,6 @@ removed later.
 To check how many tables are defined in cfg_schema.h, check common/cfg_schema.h
 after libswsscommon deb make.
 */
-// The bridge-port protection YANG model is installed by sonic-buildimage;
-// standalone swss-common builds need this fallback until cfg_schema.h has it.
-#ifndef CFG_BRIDGE_PORT_PROTECTION_TABLE_NAME
-#define CFG_BRIDGE_PORT_PROTECTION_TABLE_NAME "BRIDGE_PORT_PROTECTION"
-#endif
 #define CFG_PORT_CABLE_LEN_TABLE_NAME "CABLE_LENGTH"
 #define CFG_SEND_TO_INGRESS_PORT_TABLE_NAME  "SEND_TO_INGRESS_PORT"
 #define CFG_GEARBOX_TABLE_NAME           "GEARBOX"
