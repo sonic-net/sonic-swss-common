@@ -237,7 +237,7 @@ pub fn random_cxx_string() -> CxxString {
 
 pub fn random_fvs() -> FieldValues {
     let mut field_values = HashMap::new();
-    for _ in 0..rand::random_range(100..1000) {
+    for _ in 0..100 + random::<u16>() % 900 {
         field_values.insert(random_string(), random_cxx_string());
     }
     field_values
@@ -270,7 +270,7 @@ pub fn random_unix_sock() -> String {
 }
 
 pub fn random_port() -> u16 {
-    rand::random_range(1000..65535)
+    1000 + random::<u16>() % 64535
 }
 
 // zmq doesn't clean up its own ipc sockets, so we include a deferred operation for that
