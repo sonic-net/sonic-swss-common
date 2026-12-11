@@ -10,6 +10,13 @@
       "automergeType": "pr",
       "platformAutomerge": false,
       "assignAutomerge": true
+    },
+    {
+      "description": "bindgen 0.73.1 and 0.73.2 let Cargo pair syn 3 with prettyplease 0.2, which fails to build in crates that use swss-common with their own Cargo.lock (rust-lang/rust-bindgen#3551). Skip them; a later fixed release is proposed as usual.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["bindgen"],
+      "allowedVersions": "!/^0\\.73\\.[12]$/",
+      "minimumReleaseAge": "7 days"
     }
   ]
 }
