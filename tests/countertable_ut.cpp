@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "common/schema.h"
 #include "common/countertable.h"
+#include "common/redisreply.h"
 
 using namespace std;
 using namespace swss;
@@ -208,6 +209,40 @@ TEST(Counter, basic)
 
     testPort(db, counterTable);
     testMacsec(db, counterTable);
+
+    deinitCounterDB();
+}
+
+static long long totalConnections(DBConnector &db)
+{
+    RedisReply r(&db, "INFO stats", REDIS_REPLY_STRING);
+    string info = r.getContext()->str;
+    const string field = "total_connections_received:";
+    auto pos = info.find(field);
+    EXPECT_NE(pos, string::npos);
+    return stoll(info.substr(pos + field.size()));
+}
+
+TEST(Counter, reusesConnections)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+
+    auto before = totalConnections(db);
+    for (int i = 0; i < 10; i++)
+    {
+        vector<FieldValueTuple> values;
+        string value;
+        EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::LINESIDE), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+        EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+        EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+    }
+    EXPECT_EQ(before, totalConnections(db));
 
     deinitCounterDB();
 }
