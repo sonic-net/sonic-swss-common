@@ -13,6 +13,8 @@ py_binary(
 py_binary(
     name = "common_rev",
     srcs = ["common_rev.py"],
+    # The version of this module that Bazel resolved in the consumer's graph.
+    args = ["--module-version=" + (module_version() or "")],
     main = "common_rev.py",
     visibility = ["//visibility:public"],
 )
