@@ -130,12 +130,12 @@ def lock(source):
 
 
 class CommonRevTest(unittest.TestCase):
-    def run_check(self, lock_text, module_text, module_commit=None):
+    def run_check(self, lock_text, module_text, module_commit=None, module_version=None):
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d)
             (p / "Cargo.lock").write_text(lock_text)
             (p / "MODULE.bazel").write_text(module_text)
-            return common_rev.check(p, module_commit)
+            return common_rev.check(p, module_commit, module_version)
 
     def test_equal_passes(self):
         ok, msg = self.run_check(
@@ -149,6 +149,24 @@ class CommonRevTest(unittest.TestCase):
             'bazel_dep(name = "sonic-swss-common", version = "0.0.10-%s")' % SHA)
         self.assertFalse(ok)
         self.assertIn(" != module ", msg)
+
+    def test_resolved_version_wins(self):
+        # MODULE.bazel asks for an older Common; another module made Bazel resolve a newer one.
+        module = 'bazel_dep(name = "sonic-swss-common", version = "0.0.10-%s")' % OTHER
+        source = "git+https://github.com/sonic-net/sonic-swss-common#"
+        ok, msg = self.run_check(lock(source + SHA), module, module_version="0.0.11-" + SHA)
+        self.assertTrue(ok, msg)
+        self.assertIn("(resolved version 0.0.11-%s)" % SHA, msg)
+        self.assertFalse(self.run_check(lock(source + OTHER), module, module_version="0.0.11-" + SHA)[0])
+
+    def test_empty_resolved_version_is_an_override(self):
+        source = "git+https://github.com/sonic-net/sonic-swss-common#" + SHA
+        ok, msg = self.run_check(lock(source), 'bazel_dep(name = "sonic-swss-common", version = "0.0.10-%s")' % SHA,
+                                 module_version="")
+        self.assertFalse(ok)
+        self.assertIn("overridden outside MODULE.bazel", msg)
+        module = 'git_override(module_name = "sonic-swss-common", remote = "r", commit = "%s")' % SHA
+        self.assertTrue(self.run_check(lock(source), module, module_version="")[0])
 
     def test_single_version_override_wins(self):
         ok, msg = self.run_check(
@@ -210,6 +228,13 @@ class CommonRevMainTest(unittest.TestCase):
         rc, lines = run_main(common_rev.main, ["repo"], {"BUILD_WORKSPACE_DIRECTORY": self.dir.name})
         self.assertEqual(rc, 1)
         self.assertTrue(lines[0].startswith("FAIL common-rev: %s: lock " % self.repo), lines)
+
+    def test_resolved_version_only_for_the_workspace(self):
+        version = "--module-version=0.0.11-" + SHA
+        rc, lines = run_main(common_rev.main, [".", version], {"BUILD_WORKSPACE_DIRECTORY": str(self.repo)})
+        self.assertEqual(rc, 0, lines)
+        rc, lines = run_main(common_rev.main, ["repo", version], {"BUILD_WORKSPACE_DIRECTORY": self.dir.name})
+        self.assertEqual(rc, 1, lines)
 
     def test_module_commit_argument(self):
         rc, lines = run_main(common_rev.main, [str(self.repo), "--module-commit", SHA.upper()])
