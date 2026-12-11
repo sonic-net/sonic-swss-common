@@ -14,13 +14,20 @@
 
 namespace swss {
 
+/*
+ * SWSS_LOG_{ERROR,WARN,NOTICE,INFO,DEBUG} keep evaluating their arguments
+ * unconditionally so existing callers with side-effecting log arguments keep
+ * working; hot callers can guard expensive formatting with
+ * Logger::isPrioEnabled(). SWSS_LOG_ENTER() tests DEBUG inline via
+ * InlineScopeLogger, avoiding any library call when DEBUG is disabled.
+ */
 #define SWSS_LOG_ERROR(MSG, ...)       swss::Logger::getInstance().write(swss::Logger::SWSS_ERROR,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_WARN(MSG, ...)        swss::Logger::getInstance().write(swss::Logger::SWSS_WARN,   ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_NOTICE(MSG, ...)      swss::Logger::getInstance().write(swss::Logger::SWSS_NOTICE, ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_INFO(MSG, ...)        swss::Logger::getInstance().write(swss::Logger::SWSS_INFO,   ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_DEBUG(MSG, ...)       swss::Logger::getInstance().write(swss::Logger::SWSS_DEBUG,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 
-#define SWSS_LOG_ENTER()               swss::Logger::ScopeLogger logger ## __LINE__ (__LINE__, __FUNCTION__)
+#define SWSS_LOG_ENTER()               swss::Logger::InlineScopeLogger logger ## __LINE__ (__FUNCTION__)
 #define SWSS_LOG_TIMER(msg, ...)       swss::Logger::ScopeTimer scopetimer ## __LINE__ (__LINE__, __FUNCTION__, msg, ##__VA_ARGS__)
 
 #define SWSS_LOG_THROW(MSG, ...)       swss::Logger::getInstance().wthrow(swss::Logger::SWSS_ERROR,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
@@ -82,6 +89,12 @@ public:
     static void setMinPrio(Priority prio);
     static Priority getMinPrio();
 
+    // Whether messages of prio are written: inline, without a call
+    static bool isPrioEnabled(Priority prio)
+    {
+        return prio <= s_minPrio.load(std::memory_order_relaxed);
+    }
+
     static void linkToDbWithOutput(
             const std::string& dbName,
             const PriorityChangeNotify& prioNotify,
@@ -112,6 +125,11 @@ public:
     static std::string outputToString(Output output);
     static void swssOutputNotify(const std::string& component, const std::string& outputStr);
 
+    /*
+     * Logs entering and leaving a scope at DEBUG. Its constructor and
+     * destructor stay out of line for binaries built against earlier headers,
+     * whose SWSS_LOG_ENTER() constructs it.
+     */
     class ScopeLogger
     {
         public:
@@ -121,6 +139,34 @@ public:
 
         private:
             const int m_line;
+            const char *m_fun;
+    };
+
+    /*
+     * ScopeLogger with the priority test inline, for SWSS_LOG_ENTER(): with
+     * DEBUG off, entering and leaving the scope cost a load and a branch each.
+     */
+    class InlineScopeLogger
+    {
+        public:
+
+        explicit InlineScopeLogger(const char *fun) : m_fun(fun)
+        {
+            if (isPrioEnabled(SWSS_DEBUG))
+            {
+                logScopeEnter(m_fun);
+            }
+        }
+
+        ~InlineScopeLogger()
+        {
+            if (isPrioEnabled(SWSS_DEBUG))
+            {
+                logScopeExit(m_fun);
+            }
+        }
+
+        private:
             const char *m_fun;
     };
 
@@ -151,6 +197,9 @@ private:
 
     static void swssPrioNotify(const std::string& component, const std::string& prioStr);
 
+    static void logScopeEnter(const char *fun);
+    static void logScopeExit(const char *fun);
+
     void settingThread();
     void terminateSettingThread();
     void restartSettingThread();
@@ -159,7 +208,8 @@ private:
 
     LogSettingChangeObservers m_settingChangeObservers;
     ConcurrentMap<std::string, std::string> m_currentPrios;
-    std::atomic<Priority> m_minPrio = { SWSS_NOTICE };
+    // the minimum priority written, static for isPrioEnabled to read it inline
+    static std::atomic<Priority> s_minPrio;
     ConcurrentMap<std::string, std::string> m_currentOutputs;
     std::atomic<Output> m_output = { SWSS_SYSLOG };
     std::unique_ptr<std::thread> m_settingThread;
