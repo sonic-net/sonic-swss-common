@@ -191,6 +191,12 @@ public:
 
     std::string getClientName();
 
+    /*
+     * Set the read/write timeout on the underlying Redis connection.
+     * timeout_ms - timeout in milliseconds; 0 restores infinite (the default).
+     */
+    void setTimeout(unsigned int timeout_ms);
+
 protected:
     RedisContext();
     RedisContext(const RedisContext &other, unsigned int timeout_ms);

@@ -704,6 +704,14 @@ static struct timeval ms_to_timeval(unsigned int ms) {
     };
 }
 
+void RedisContext::setTimeout(unsigned int timeout_ms)
+{
+    struct timeval tv = timeout_ms ? ms_to_timeval(timeout_ms) : timeval{};
+
+    if (redisSetTimeout(m_conn, tv) != REDIS_OK)
+        throw system_error(make_error_code(errc::io_error), "Failed to set Redis timeout");
+}
+
 DBConnector::DBConnector(int dbId, const string& hostname, int port,
                          unsigned int timeout_ms)
     : m_dbId(dbId)
