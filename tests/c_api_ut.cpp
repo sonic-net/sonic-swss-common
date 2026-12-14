@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <unistd.h>
 #include <vector>
 
@@ -97,6 +98,43 @@ struct SWSSStringManager {
             SWSSString_free(s);
     }
 };
+
+TEST(c_api, StrdupFailureThrows) {
+    EXPECT_THROW(checkedStrdup("field", [](const char *) -> char * { return nullptr; }), bad_alloc);
+}
+
+TEST(c_api, FieldValueArrayCleansUpAfterConversionThrows) {
+    struct FieldName {
+        const char *name;
+        bool throw_on_access;
+
+        const char *c_str() const {
+            if (throw_on_access)
+                throw runtime_error("injected field-name conversion failure");
+            return name;
+        }
+    };
+    struct FieldValue {
+        FieldName first;
+        string second;
+    };
+
+    vector<FieldValue> values = {
+        {{"field1", false}, "value1"},
+        {{"field2", true}, "value2"},
+    };
+    // The first tuple owns both allocations when the second field name throws.
+    EXPECT_THROW(makeFieldValueArray(std::move(values)), runtime_error);
+}
+
+TEST(c_api, KeyOpFieldValuesArrayCleansUpAfterConversionThrows) {
+    vector<KeyOpFieldsValuesTuple> values = {
+        {"key1", SET_COMMAND, {{"field1", "value1"}}},
+        {"key2", "INVALID_OPERATION", {}},
+    };
+    // The invalid second operation throws after the first entry has been built.
+    EXPECT_THROW(makeKeyOpFieldValuesArray(std::move(values)), runtime_error);
+}
 
 TEST(c_api, ConfigDBConnector) {
     clearDB();
