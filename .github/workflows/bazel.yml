@@ -2,6 +2,9 @@ name: Bazel
 run-name: Bazel validation
 
 on:
+  merge_group:
+    types: [checks_requested]
+    branches: [master]
   workflow_dispatch:
   pull_request:
     branches: [master]
@@ -200,3 +203,23 @@ jobs:
           name: common-declared-native-link-amd64
           path: artifacts/declared-link/
           if-no-files-found: error
+
+  queue-validation:
+    name: Bazel queue validation
+    if: ${{ always() && github.event_name == 'merge_group' }}
+    needs: [native-amd64, bazel-amd64, native-arm64, bazel-arm64, cgo-headers, declared-native-link]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Bazel job to succeed
+        env:
+          RESULT_NATIVE_AMD64: ${{ needs.native-amd64.result }}
+          RESULT_BAZEL_AMD64: ${{ needs.bazel-amd64.result }}
+          RESULT_NATIVE_ARM64: ${{ needs.native-arm64.result }}
+          RESULT_BAZEL_ARM64: ${{ needs.bazel-arm64.result }}
+          RESULT_CGO_HEADERS: ${{ needs.cgo-headers.result }}
+          RESULT_DECLARED_NATIVE_LINK: ${{ needs.declared-native-link.result }}
+        run: |
+          for result in "$RESULT_NATIVE_AMD64" "$RESULT_BAZEL_AMD64" "$RESULT_NATIVE_ARM64" "$RESULT_BAZEL_ARM64" "$RESULT_CGO_HEADERS" "$RESULT_DECLARED_NATIVE_LINK"; do
+            test "$result" = success || exit 1
+          done
