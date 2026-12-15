@@ -130,7 +130,7 @@ def propose(registry, module, repository, commit, run_id, fork, name, email, dry
     if dry_run:
         print("Dry run: prepared and planned " + version + "; no push or PR creation")
         return
-    branch = "bazel-registry-" + module + "-" + commit[:12]
+    branch = "bazel-registry-" + module + "-" + commit[:12] + "-" + baseline[:12]
     remote = "https://github.com/" + fork + ".git"
     existing = git(registry, "ls-remote", remote, "refs/heads/" + branch)
     if existing:

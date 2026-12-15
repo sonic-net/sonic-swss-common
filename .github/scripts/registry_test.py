@@ -284,7 +284,7 @@ class PublisherTest(RegistryFixture):
 
     def test_publish_uses_exact_tested_commit_and_plans_before_push(self):
         self.propose()
-        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12]
+        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12] + "-" + self.base[:12]
         self.assertEqual(self.remote_refs(), branch)
         created = next(call for call in self.calls if call[:3] == ("gh", "pr", "create"))
         body = created[created.index("--body") + 1]
@@ -397,13 +397,51 @@ class PublisherTest(RegistryFixture):
         self.assertFalse(any("push" in call for call in self.calls))
         self.assertTrue(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
 
+    def test_retry_after_registry_advances_publishes_a_new_validated_branch(self):
+        def fail_pr(*args, **kwargs):
+            if args[:3] == ("gh", "pr", "create"):
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(*args, **kwargs)
+
+        with patch.object(publisher, "run", fail_pr), patch.object(publisher, "git", self.fake_git), \
+                patch.object(publisher, "download_archive", self.fake_download):
+            with self.assertRaises(subprocess.CalledProcessError):
+                publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
+                                  "fixture-bot/sonic-bazel-registry", "Fixture bot", "fixture@example.invalid")
+        previous_branch = self.remote_refs()
+        previous_head = common.run("git", "--git-dir=" + str(self.fork), "rev-parse", previous_branch)
+        common.git(self.registry, "reset", "--hard", self.base)
+        unrelated = self.registry / "modules/another-module/metadata.json"
+        unrelated.parent.mkdir()
+        unrelated.write_text('{"versions": []}\n')
+        common.git(self.registry, "add", ".")
+        common.git(self.registry, "commit", "--quiet", "-m", "unrelated registry update")
+        baseline = common.git(self.registry, "rev-parse", "HEAD")
+        self.calls.clear()
+        self.propose()
+        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12] + "-" + baseline[:12]
+        self.assertEqual(set(self.remote_refs().splitlines()), {previous_branch, branch})
+        self.assertEqual(common.run("git", "--git-dir=" + str(self.fork), "rev-parse", previous_branch),
+                         previous_head)
+        self.assertEqual(common.run("git", "--git-dir=" + str(self.fork), "show",
+                                    branch + ":modules/another-module/metadata.json"),
+                         unrelated.read_text().strip())
+        planner = next(args for args in self.calls if "ci/registry_ci.py" in args)
+        self.assertEqual(planner[planner.index("--base") + 1], baseline)
+        self.assertEqual(planner[planner.index("--published") + 1], baseline)
+        created = next(args for args in self.calls if args[:3] == ("gh", "pr", "create"))
+        self.assertEqual(created[created.index("--head") + 1],
+                         "fixture-bot:" + branch.removeprefix("refs/heads/"))
+        push = next(args for args in self.calls if "push" in args)
+        self.assertNotIn("--force", push)
+
     def test_existing_branch_with_unvalidated_changes_is_not_reused(self):
         self.propose()
         planner = self.registry / "ci/registry_ci.py"
         planner.write_text(planner.read_text() + "\n# Unvalidated remote change\n")
         common.git(self.registry, "add", ".")
         common.git(self.registry, "commit", "--quiet", "-m", "unvalidated unrelated change")
-        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12]
+        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12] + "-" + self.base[:12]
         common.git(self.registry, "push", str(self.fork), "HEAD:" + branch)
         common.git(self.registry, "reset", "--hard", self.base)
         self.calls.clear()
