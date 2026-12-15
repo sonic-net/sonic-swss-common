@@ -340,6 +340,7 @@ TEST(LOGLEVEL, StateDbFailsMidCommand)
 {
     SonicDBConfig::reset();
     SonicDBConfig::initialize(path);
+    unlink(path);
 
     char* argvPrint[] = {"loglevel", "-p"};
     optind = 0;
@@ -371,32 +372,17 @@ TEST(LOGLEVEL, StateDbUnavailable)
     swss::Table configTable(&db, CFG_LOGGER_TABLE_NAME);
     configTable.set("configured1", { { DAEMON_LOGLEVEL, "INFO" } });
 
-    // The child is re-executed and runs this test again up to EXPECT_EXIT,
-    // so the file has a fixed name.
-    const char* path = "/tmp/swss_loglevel_ut_state_db_down.json";
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    ASSERT_GE(fd, 0);
-    const std::string config = R"({
-    "INSTANCES": {
-        "redis": { "hostname": "127.0.0.1", "port": 6379, "unix_socket_path": "/var/run/redis/redis.sock" },
-        "dead": { "hostname": "127.0.0.1", "port": 1, "unix_socket_path": "/nonexistent/redis.sock" }
-    },
-    "DATABASES": {
-        "CONFIG_DB": { "id": 4, "separator": "|", "instance": "redis" },
-        "STATE_DB": { "id": 6, "separator": "|", "instance": "dead" }
-    },
-    "VERSION": "1.0"
-})";
-    ASSERT_EQ(write(fd, config.data(), config.size()), static_cast<ssize_t>(config.size()));
-    close(fd);
+    // The re-executed child writes and removes its own copy.
+    const std::string path = writeDeadStateDbConfig();
+    ASSERT_FALSE(path.empty());
 
     // Re-executed, as in ResetAndRemoveRejected.
     const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(runWithoutStateDb(path), testing::ExitedWithCode(0), "STATE_DB unavailable");
+    EXPECT_EXIT(runWithoutStateDb(path.c_str()), testing::ExitedWithCode(0), "STATE_DB unavailable");
     testing::FLAGS_gtest_death_test_style = savedStyle;
 
-    unlink(path);
+    unlink(path.c_str());
 }
 
 // Child side of SetAllIncludesRegistered. -a exits, so stdout goes to stderr

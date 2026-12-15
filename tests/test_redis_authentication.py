@@ -176,7 +176,8 @@ else:
 def protected_config_db(protected):
     metadata = protected["metadata"]
     config = json.loads(metadata.read_text())
-    config["DATABASES"] = {"CONFIG_DB": {"id": 4, "separator": "|", "instance": "redis"}}
+    config["DATABASES"] = {"CONFIG_DB": {"id": 4, "separator": "|", "instance": "redis"},
+                           "STATE_DB": {"id": 6, "separator": "|", "instance": "redis"}}
     metadata.write_text(json.dumps(config))
     swss.SonicDBConfig.reset()
     swss.SonicDBConfig.initialize(str(metadata))
@@ -184,8 +185,15 @@ def protected_config_db(protected):
 
 
 # The root reader run also records coverage when UID 1000 cannot write build artifacts.
-@pytest.mark.parametrize("uid, authenticate", [(0, False), (1000, False), (1000, True)])
+# Registration adds nothing to CONFIG_DB. Only the root writer can publish to
+# STATE_DB; a reader is denied, which it reports once and otherwise ignores.
+@pytest.mark.parametrize("uid, authenticate", [(0, False), (1000, False), (1000, True), (0, True)])
 def test_logger_registration_with_read_only_redis(protected_config_db, uid, authenticate):
+    # A configured LOGOUTPUT keeps the components' warnings on stderr; the
+    # absent LOGLEVEL must not be written back.
+    config_writer = swss.DBConnector("CONFIG_DB", 500, False, "", True)
+    for component in ("logger-reader-one", "logger-reader-two"):
+        config_writer.hset(f"LOGGER|{component}", "LOGOUTPUT", "STDERR")
     program = """
 import os
 import sys
@@ -206,10 +214,17 @@ for component in ("logger-reader-one", "logger-reader-two"):
          str(uid), str(authenticate)],
         check=True, text=True, capture_output=True, timeout=5,
     )
-    assert result.stderr.count("Redis denied permission to save logger defaults") == 1
+    published = uid == 0 and authenticate
+    denied = result.stderr.count("Redis denied permission to publish log settings to STATE_DB")
+    assert denied == (0 if published else 1), result.stderr
     reader = swss.DBConnector("CONFIG_DB", 500, False)
-    assert not reader.exists("LOGGER|logger-reader-one")
-    assert not reader.exists("LOGGER|logger-reader-two")
+    state = swss.DBConnector("STATE_DB", 500, False)
+    for component in ("logger-reader-one", "logger-reader-two"):
+        assert dict(reader.hgetall(f"LOGGER|{component}")) == {"LOGOUTPUT": "STDERR"}
+        key = f"LOGGER_TABLE|{component}"
+        assert state.exists(key) == published
+        if published:
+            assert dict(state.hgetall(key)) == {"LOGLEVEL": "INFO", "LOGOUTPUT": "STDERR"}
 
 
 @pytest.fixture

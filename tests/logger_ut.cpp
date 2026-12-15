@@ -7,7 +7,6 @@
 #include "logger_ut.h"
 #include "gtest/gtest.h"
 #include <unistd.h>
-#include <signal.h>
 #include <fcntl.h>
 #include <map>
 #include <vector>
@@ -84,6 +83,35 @@ void waitStateLoglevel(const string& key, const string& loglevel, const string& 
 bool configRowExists(DBConnector& db, const string& key)
 {
     return db.exists(string(CFG_LOGGER_TABLE_NAME) + "|" + key);
+}
+
+string writeDeadStateDbConfig()
+{
+    char path[] = "/tmp/swss_ut_state_db_down_XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0)
+    {
+        return "";
+    }
+    const string config = R"({
+    "INSTANCES": {
+        "redis": { "hostname": "127.0.0.1", "port": 6379, "unix_socket_path": "/var/run/redis/redis.sock" },
+        "dead": { "hostname": "127.0.0.1", "port": 1, "unix_socket_path": "/nonexistent/redis.sock" }
+    },
+    "DATABASES": {
+        "CONFIG_DB": { "id": 4, "separator": "|", "instance": "redis" },
+        "STATE_DB": { "id": 6, "separator": "|", "instance": "dead" }
+    },
+    "VERSION": "1.0"
+})";
+    bool written = write(fd, config.data(), config.size()) == static_cast<ssize_t>(config.size());
+    close(fd);
+    if (!written)
+    {
+        unlink(path);
+        return "";
+    }
+    return path;
 }
 
 TEST(LOGGER, loglevel)
@@ -230,37 +258,39 @@ TEST(LOGGER, ConfiguredRowAppliesAtRegistration)
     EXPECT_EQ(fvValue(fvs[0]), "ERROR");
 }
 
-static long long connectionsReceived()
+static long long connectedClients()
 {
     DBConnector db("STATE_DB", 0);
-    RedisReply r(&db, "INFO stats", REDIS_REPLY_STRING);
+    RedisReply r(&db, "INFO clients", REDIS_REPLY_STRING);
     string info = r.getReply<string>();
-    const string field = "total_connections_received:";
+    const string field = "connected_clients:";
     return std::stoll(info.substr(info.find(field) + field.size()));
 }
 
-// Publishing reuses one STATE_DB connection instead of opening one per
-// component; registration itself still opens its CONFIG_DB connections.
-TEST(LOGGER, PublishReusesStateDbConnection)
+// Each publish opens and closes its own STATE_DB connection, so none is left
+// open for a Redis restart to break under a later publish.
+TEST(LOGGER, PublishLeavesNoConnectionOpen)
 {
-    DBConnector db("CONFIG_DB", 0);
     clearConfigDB();
 
-    const int count = 20;
-    Logger::linkToDbWithOutput("reuse_component_warmup", recordPrio, "NOTICE", recordOutput, "SYSLOG");
-    long long before = connectionsReceived();
-    for (int i = 0; i < count; i++)
+    Logger::linkToDbWithOutput("no_conn_warmup", recordPrio, "NOTICE", recordOutput, "SYSLOG");
+    long long before = connectedClients();
+    for (int i = 0; i < 5; i++)
     {
-        Logger::linkToDbWithOutput("reuse_component_" + std::to_string(i), recordPrio, "NOTICE", recordOutput, "SYSLOG");
+        Logger::linkToDbWithOutput("no_conn_component_" + std::to_string(i), recordPrio, "NOTICE", recordOutput, "SYSLOG");
     }
-    long long opened = connectionsReceived() - before - 1;
 
-    // Registration opens two CONFIG_DB connections; one more per publish
-    // pair would make this 4 * count.
-    EXPECT_LE(opened, 2 * count + 2);
-    for (int i = 0; i < count; i++)
+    // Redis may count a closed connection until it handles the close.
+    long long after = connectedClients();
+    for (int i = 0; i < 50 && after != before; i++)
     {
-        checkStateLoglevel("reuse_component_" + std::to_string(i), "NOTICE", "SYSLOG");
+        usleep(20 * 1000);
+        after = connectedClients();
+    }
+    EXPECT_EQ(after, before);
+    for (int i = 0; i < 5; i++)
+    {
+        checkStateLoglevel("no_conn_component_" + std::to_string(i), "NOTICE", "SYSLOG");
     }
 }
 
@@ -412,54 +442,17 @@ TEST(LOGGER, ReconcileRevertsRowDeletedBeforeSubscribe)
     waitStateLoglevel(key, "INFO", "SYSLOG");
 }
 
-// A publish that fails after the STATE_DB connection is open, as when it
-// drops, drops the connection, so the next publish reconnects.
-TEST(LOGGER, PublishRecoversAfterConnectionLoss)
-{
-    // Stop the setting thread so nothing else publishes through m_stateDb
-    // across the kill; registration publishes from this thread.
-    auto& logger = Logger::getInstance();
-    logger.terminateSettingThread();
-    clearConfigDB();
-
-    Logger::linkToDbWithOutput("conn_loss_warmup", recordPrio, "NOTICE", recordOutput, "SYSLOG");
-    checkStateLoglevel("conn_loss_warmup", "NOTICE", "SYSLOG");
-
-    long long id;
-    {
-        std::lock_guard<std::mutex> lock(logger.m_settingMutex);
-        ASSERT_TRUE(logger.m_stateDb);
-        RedisReply r(logger.m_stateDb.get(), "CLIENT ID", REDIS_REPLY_INTEGER);
-        id = r.getContext()->integer;
-    }
-    DBConnector stateDb("STATE_DB", 0);
-    RedisReply killed(&stateDb, "CLIENT KILL ID " + std::to_string(id), REDIS_REPLY_INTEGER);
-    ASSERT_EQ(killed.getContext()->integer, 1);
-
-    // This publish hits the dropped connection and fails. On a Unix socket
-    // the write raises SIGPIPE, ignored here so it fails with EPIPE instead.
-    auto savedPipe = signal(SIGPIPE, SIG_IGN);
-    Logger::linkToDbWithOutput("conn_loss_failed", recordPrio, "INFO", recordOutput, "SYSLOG");
-    EXPECT_FALSE(stateDb.exists(string(STATE_LOGGER_TABLE_NAME) + "|conn_loss_failed"));
-
-    // The next one reconnects.
-    Logger::linkToDbWithOutput("conn_loss_recovered", recordPrio, "ERROR", recordOutput, "SYSLOG");
-    signal(SIGPIPE, savedPipe);
-    checkStateLoglevel("conn_loss_recovered", "ERROR", "SYSLOG");
-
-    Logger::restartLogger();
-}
-
 // Child side of PublishWithoutStateDb: exits 0 when registration returns
 // without STATE_DB and the next setting change, with STATE_DB back, publishes.
 [[ noreturn ]] static void publishWithoutStateDb(const char* deadPath)
 {
     SonicDBConfig::reset();
     SonicDBConfig::initialize(deadPath);
+    unlink(deadPath);
 
     const string key = "state_down_component";
     Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
-    if (!waitNotified(key, "INFO", "SYSLOG") || Logger::getInstance().m_stateDb)
+    if (!waitNotified(key, "INFO", "SYSLOG"))
     {
         _exit(1);
     }
@@ -495,28 +488,14 @@ TEST(LOGGER, PublishWithoutStateDb)
 {
     clearConfigDB();
 
-    // The child runs this test again up to EXPECT_EXIT, so the name is fixed.
-    const char* path = "/tmp/swss_logger_ut_state_db_down.json";
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    ASSERT_GE(fd, 0);
-    const string config = R"({
-    "INSTANCES": {
-        "redis": { "hostname": "127.0.0.1", "port": 6379, "unix_socket_path": "/var/run/redis/redis.sock" },
-        "dead": { "hostname": "127.0.0.1", "port": 1, "unix_socket_path": "/nonexistent/redis.sock" }
-    },
-    "DATABASES": {
-        "CONFIG_DB": { "id": 4, "separator": "|", "instance": "redis" },
-        "STATE_DB": { "id": 6, "separator": "|", "instance": "dead" }
-    },
-    "VERSION": "1.0"
-})";
-    ASSERT_EQ(write(fd, config.data(), config.size()), static_cast<ssize_t>(config.size()));
-    close(fd);
+    // The re-executed child writes and removes its own copy.
+    const string path = writeDeadStateDbConfig();
+    ASSERT_FALSE(path.empty());
 
     const string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(publishWithoutStateDb(path), testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(publishWithoutStateDb(path.c_str()), testing::ExitedWithCode(0), "");
     testing::FLAGS_gtest_death_test_style = savedStyle;
 
-    unlink(path);
+    unlink(path.c_str());
 }

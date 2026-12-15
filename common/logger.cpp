@@ -132,13 +132,14 @@ void Logger::linkToDbWithOutput(
     logger.m_defaultPrios.set(dbName, defPrio);
     logger.m_defaultOutputs.set(dbName, defOutput);
 
+    logger.m_authenticate.set(dbName, authenticate);
+
     // Initialize internal DB with observer
     logger.m_settingChangeObservers.insert(std::make_pair(dbName, std::make_pair(prioNotify, outputNotify)));
 
-    auto db = authenticate
-        ? std::make_unique<DBConnector>("CONFIG_DB", 0, false, "", true)
-        : std::make_unique<DBConnector>("CONFIG_DB", 0);
-    swss::Table table(db.get(), CFG_LOGGER_TABLE_NAME);
+    // Registration only reads CONFIG_DB, which the default account may do.
+    DBConnector db("CONFIG_DB", 0);
+    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
     SWSS_LOG_DEBUG("Component %s register to logger", dbName.c_str());
 
     // Held from the read to the publish, so a change the setting thread
@@ -169,25 +170,41 @@ void Logger::publishSetting(const std::string& key, const std::string& prio, con
 {
     // The caller holds m_settingMutex.
     auto& logger = getInstance();
+    const bool authenticate = logger.m_authenticate.get(key);
 
-    // Best-effort: a failure is logged and the next publish retries, and
-    // logging keeps working without STATE_DB.
+    // An account Redis denied once is denied every publish, so stop trying.
+    if (logger.m_publishDenied[authenticate])
+    {
+        return;
+    }
+
+    // Best-effort: logging keeps working without STATE_DB. Publishes are
+    // rare, so each opens its own connection: none is left open for a Redis
+    // restart to break, and each authenticates as its own component asked.
     try
     {
-        // Created on first use and reused by every publish.
-        if (!logger.m_stateDb)
-        {
-            logger.m_stateDb = std::make_unique<DBConnector>("STATE_DB", 0);
-        }
+        // The legacy constructor when not authenticating, as for CONFIG_DB:
+        // test doubles of DBConnector may implement only that one.
+        auto db = authenticate
+            ? std::make_unique<DBConnector>("STATE_DB", 0, false, "", true)
+            : std::make_unique<DBConnector>("STATE_DB", 0);
         const std::string stateKey = std::string(STATE_LOGGER_TABLE_NAME)
-            + SonicDBConfig::getSeparator(logger.m_stateDb.get()) + key;
-        logger.m_stateDb->hset(stateKey, DAEMON_LOGLEVEL, prio);
-        logger.m_stateDb->hset(stateKey, DAEMON_LOGOUTPUT, output);
+            + SonicDBConfig::getSeparator(db.get()) + key;
+        db->hset(stateKey, DAEMON_LOGLEVEL, prio);
+        db->hset(stateKey, DAEMON_LOGOUTPUT, output);
     }
     catch (const std::exception& e)
     {
-        // Reconnect on the next publish.
-        logger.m_stateDb.reset();
+        // RedisReply reports a NOPERM reply as a system_error carrying the
+        // Redis error text.
+        const auto* error = dynamic_cast<const std::system_error*>(&e);
+        if (error && (error->code() == std::errc::permission_denied
+                      || std::string(error->what()).find("NOPERM") != std::string::npos))
+        {
+            logger.m_publishDenied[authenticate] = true;
+            SWSS_LOG_WARN("Redis denied permission to publish log settings to STATE_DB. Using local settings.");
+            return;
+        }
         SWSS_LOG_WARN("Failed to publish %s log setting to STATE_DB: %s", key.c_str(), e.what());
     }
 }

@@ -14,8 +14,6 @@
 
 namespace swss {
 
-class DBConnector;
-
 #define SWSS_LOG_ERROR(MSG, ...)       swss::Logger::getInstance().write(swss::Logger::SWSS_ERROR,  ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_WARN(MSG, ...)        swss::Logger::getInstance().write(swss::Logger::SWSS_WARN,   ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
 #define SWSS_LOG_NOTICE(MSG, ...)      swss::Logger::getInstance().write(swss::Logger::SWSS_NOTICE, ":- %s: " MSG, __FUNCTION__, ##__VA_ARGS__)
@@ -89,7 +87,9 @@ public:
     // never written back. The LOGLEVEL and LOGOUTPUT last handed to a
     // registered component's notify callbacks are published to STATE_DB
     // STATE_LOGGER_TABLE_NAME. If STATE_DB is unreachable then, the component
-    // is published on its next setting change.
+    // is published on its next setting change, or when it registers again.
+    // authenticate applies only to that STATE_DB publish: registration and
+    // the setting thread only read CONFIG_DB.
     static void linkToDbWithOutput(
             const std::string& dbName,
             const PriorityChangeNotify& prioNotify,
@@ -177,14 +177,13 @@ private:
     std::unique_ptr<std::thread> m_settingThread;
     std::mutex m_mutex;
     std::unique_ptr<SelectableEvent> m_stopEvent;
+    // Each component's authenticate argument, used for its STATE_DB publish.
+    ConcurrentMap<std::string, bool> m_authenticate;
     // Serializes applying a setting (m_current*, the notify callbacks) with
-    // publishing it, and guards m_stateDb.
+    // publishing it, and guards m_publishDenied.
     std::mutex m_settingMutex;
-    // STATE_DB connection for publishing, opened on first use. ~Logger must
-    // not log while the Logger is being destroyed, so this must not be an
-    // object whose destruction logs, which rules out a Table. Each publish is
-    // a single HSET, so a bare DBConnector is all it needs.
-    std::unique_ptr<DBConnector> m_stateDb;
+    // Whether Redis denied a publish, indexed by the authenticate argument.
+    bool m_publishDenied[2] = { false, false };
 };
 
 }
