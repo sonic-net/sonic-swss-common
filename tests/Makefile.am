@@ -1,4 +1,12 @@
 bin_PROGRAMS += tests/tests
+check_PROGRAMS = tests/c_api_exception_leak_test
+TESTS = tests/c_api_exception_leak_test
+
+# Keep the leak check separate from the Redis-dependent unit test process.
+tests_c_api_exception_leak_test_SOURCES = tests/c_api_exception_leak_test.cpp
+tests_c_api_exception_leak_test_CXXFLAGS = -std=c++14 -g -O1 -fsanitize=address -fno-omit-frame-pointer $(LIBNL_CFLAGS)
+tests_c_api_exception_leak_test_LDFLAGS = -fsanitize=address -Wl,--wrap=strdup
+tests_c_api_exception_leak_test_LDADD = common/libswsscommon.la $(LIBNL_LIBS)
 
 CFLAGS_GTEST =
 LDADD_GTEST = -L/usr/src/gtest -lgtest -lgtest_main -lgmock -lgmock_main
@@ -35,6 +43,7 @@ tests_tests_SOURCES = tests/redis_ut.cpp                \
                       tests/status_code_util_test.cpp   \
                       tests/saiaclschema_ut.cpp         \
                       tests/notification_queue_ut.cpp   \
+                      tests/notification_consumer_inprocess_ut.cpp \
                       tests/countertable_ut.cpp         \
                       tests/timer_ut.cpp                \
                       tests/cli_ut.cpp                  \

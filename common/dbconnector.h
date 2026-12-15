@@ -181,6 +181,7 @@ public:
     ~RedisContext();
 
     redisContext *getContext() const;
+    bool authenticationEnabled() const { return m_authenticate; }
 
     /*
      * Assign a name to the Redis client used for this connection
@@ -190,14 +191,24 @@ public:
 
     std::string getClientName();
 
+    /*
+     * Set the read/write timeout on the underlying Redis connection.
+     * timeout_ms - timeout in milliseconds; 0 restores infinite (the default).
+     */
+    void setTimeout(unsigned int timeout_ms);
+
 protected:
     RedisContext();
+    RedisContext(const RedisContext &other, unsigned int timeout_ms);
+    void authenticateConnection(const timeval *timeout);
     void initContext(const char *host, int port, const timeval *tv);
     void initContext(const char *path, const timeval *tv);
     void setContext(redisContext *ctx);
 
 private:
+    void cloneContext(const RedisContext &other, const timeval *timeout);
     redisContext *m_conn;
+    bool m_authenticate = false;
 };
 
 class DBConnector : public RedisContext
@@ -219,6 +230,13 @@ public:
     DBConnector(const std::string &dbName, unsigned int timeout_ms, bool isTcpConn = false);
     DBConnector(const std::string &dbName, unsigned int timeout_ms, bool isTcpConn, const std::string &netns);
     DBConnector(const std::string &dbName, unsigned int timeout_ms, bool isTcpConn, const SonicDBKey &key);
+    // Explicit local writer authentication. Existing overloads remain unauthenticated.
+    // An empty namespace selects the default namespace. authenticate=false retains
+    // the legacy path; true requires isTcpConn=false and authenticates before SELECT.
+    DBConnector(const std::string &dbName, unsigned int timeout_ms, bool isTcpConn,
+                const std::string &netns, bool authenticate);
+    DBConnector(const std::string &dbName, unsigned int timeout_ms, bool isTcpConn,
+                const SonicDBKey &key, bool authenticate);
     DBConnector& operator=(const DBConnector&) = delete;
 
     int getDbId() const;
@@ -313,6 +331,7 @@ public:
 
     std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> getall();
 private:
+    DBConnector(const DBConnector &other, unsigned int timeout_ms);
     void setNamespace(const std::string &netns);
     void setDBKey(const SonicDBKey &key);
 

@@ -34,39 +34,40 @@ void SWSSStringArray_free(SWSSStringArray arr) {
     delete[] arr.data;
 }
 
-void SWSSConfigMap_free(SWSSConfigMap config) {
-    if (config.data) {
-        for (uint64_t i = 0; i < config.len; i++) {
-            SWSSConfigTable &table = config.data[i];
+void SWSSConfigTable_free(SWSSConfigTable table) {
+    // Free table name
+    free(const_cast<char*>(table.table_name));
 
-            // Free table name
-            free(const_cast<char*>(table.table_name));
+    // Free entries array and its contents
+    if (table.entries.data) {
+        for (uint64_t j = 0; j < table.entries.len; j++) {
+            SWSSKeyOpFieldValues &kfv = table.entries.data[j];
 
-            // Free entries array and its contents
-            if (table.entries.data) {
-                for (uint64_t j = 0; j < table.entries.len; j++) {
-                    SWSSKeyOpFieldValues &kfv = table.entries.data[j];
+            // Free key
+            free(const_cast<char*>(kfv.key));
 
-                    // Free key
-                    free(const_cast<char*>(kfv.key));
+            // Free field-value array
+            if (kfv.fieldValues.data) {
+                for (uint64_t k = 0; k < kfv.fieldValues.len; k++) {
+                    SWSSFieldValueTuple &fv = kfv.fieldValues.data[k];
 
-                    // Free field-value array
-                    if (kfv.fieldValues.data) {
-                        for (uint64_t k = 0; k < kfv.fieldValues.len; k++) {
-                            SWSSFieldValueTuple &fv = kfv.fieldValues.data[k];
+                    // Free field name
+                    free(const_cast<char*>(fv.field));
 
-                            // Free field name
-                            free(const_cast<char*>(fv.field));
-
-                            // Free value string - SWSSString_free handles NULL
-                            SWSSString_free(fv.value);
-                        }
-                        delete[] kfv.fieldValues.data;
-                    }
+                    // Free value string - SWSSString_free handles NULL
+                    SWSSString_free(fv.value);
                 }
-                delete[] table.entries.data;
+                delete[] kfv.fieldValues.data;
             }
         }
+        delete[] table.entries.data;
+    }
+}
+
+void SWSSConfigMap_free(SWSSConfigMap config) {
+    if (config.data) {
+        for (uint64_t i = 0; i < config.len; i++)
+            SWSSConfigTable_free(config.data[i]);
         delete[] config.data;
     }
 }
