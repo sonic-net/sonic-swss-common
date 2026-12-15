@@ -29,7 +29,7 @@ def versions(registry):
     require(active and all(isinstance(item, str) and VERSION.fullmatch(item) for item in active),
             "Unsupported Common version convention")
     return metadata, sorted(active, key=lambda item: tuple(
-        int(part) for part in VERSION.fullmatch(item).groups()[:3]) + (item,))
+        int(part) for part in VERSION.fullmatch(item).groups()[:3]))
 
 
 def published_version(registry, commit):

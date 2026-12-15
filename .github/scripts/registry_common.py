@@ -74,11 +74,20 @@ def clone(repository, branch, destination):
         "https://github.com/" + repository + ".git", str(destination))
 
 
+class HTTPSOnlyHandler(urllib.request.BaseHandler):
+    """Reject non-HTTPS requests and redirects before protocol handlers run."""
+
+    def default_open(self, request):
+        require(request.type == "https", "Archive downloads require HTTPS")
+
+
 def download_archive(source):
-    for attempt in range(3):
+    opener = urllib.request.build_opener(HTTPSOnlyHandler())
+    attempt = 0
+    while True:
         try:
             request = urllib.request.Request(source["url"], headers={"User-Agent": "sonic-registry-publisher"})
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with opener.open(request, timeout=120) as response:
                 require(response.status == 200, "Source archive download failed")
                 data = response.read()
             if source.get("integrity"):
@@ -88,3 +97,4 @@ def download_archive(source):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
+            attempt += 1

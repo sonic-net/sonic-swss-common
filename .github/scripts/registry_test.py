@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import copy
+from email.message import Message
 import io
 import json
 import os
@@ -11,7 +12,8 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+import urllib.response
 
 import publish_registry as publisher
 import registry_common as common
@@ -93,6 +95,16 @@ class RegistryFixture(unittest.TestCase):
 
 
 class CommonRecipeTest(RegistryFixture):
+    def test_numeric_version_priority_preserves_registration_order_for_ties(self):
+        earlier = "0.0.9-" + "f" * 40
+        yanked = "0.0.11-" + "e" * 40
+        (self.module / "metadata.json").write_bytes(common.json_bytes({
+            "versions": [VERSION, earlier, OLD_VERSION, yanked],
+            "yanked_versions": {yanked: "bad release"},
+        }))
+        _, active = adapter.versions(self.registry)
+        self.assertEqual(active, [earlier, OLD_VERSION, VERSION])
+
     def test_candidate_patch_applies_and_old_release_inputs_are_preserved(self):
         before = self.snapshot()
         version = self.prepare()
@@ -422,15 +434,85 @@ class PublisherTest(RegistryFixture):
 
 
 class DownloadTest(unittest.TestCase):
-    def test_corrupt_download_is_not_accepted(self):
+    URL = "https://github.com/source/archive/commit.tar.gz"
+
+    def response(self, data=b"expected"):
         response = MagicMock()
         response.__enter__.return_value = response
         response.status = 200
-        response.read.return_value = b"corrupt"
-        with patch.object(common.urllib.request, "urlopen", return_value=response):
+        response.read.return_value = data
+        return response
+
+    def test_corrupt_download_is_not_accepted(self):
+        with patch.object(common.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = self.response(b"corrupt")
             with self.assertRaisesRegex(ValueError, "integrity"):
-                common.download_archive({"url": "https://github.com/source/archive/commit.tar.gz",
+                common.download_archive({"url": self.URL,
                                          "integrity": common.integrity(b"expected")})
+            build_opener.return_value.open.assert_called_once()
+
+    def test_transient_failures_are_retried_before_success(self):
+        with patch.object(common.urllib.request, "build_opener") as build_opener, \
+                patch.object(common.time, "sleep") as sleep:
+            build_opener.return_value.open.side_effect = [
+                common.urllib.error.URLError("temporary"), TimeoutError("temporary"), self.response(),
+            ]
+            self.assertEqual(common.download_archive({
+                "url": self.URL, "integrity": common.integrity(b"expected"),
+            }), b"expected")
+            self.assertEqual(build_opener.return_value.open.call_count, 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_exhausted_retries_raise_the_last_error(self):
+        for error in (common.urllib.error.URLError("unavailable"), TimeoutError("unavailable")):
+            with self.subTest(error=error), \
+                    patch.object(common.urllib.request, "build_opener") as build_opener, \
+                    patch.object(common.time, "sleep") as sleep:
+                build_opener.return_value.open.side_effect = error
+                with self.assertRaises(type(error)) as raised:
+                    common.download_archive({"url": self.URL})
+                self.assertIs(raised.exception, error)
+                self.assertEqual(build_opener.return_value.open.call_count, 3)
+                self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_non_https_downloads_are_rejected(self):
+        for url in ("file:///untrusted-archive.tar.gz", "http://example.invalid/archive.tar.gz",
+                    "ftp://example.invalid/archive.tar.gz", "data:text/plain,unexpected"):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(ValueError, "HTTPS"):
+                    common.download_archive({"url": url})
+
+    def test_https_redirects_work_but_other_protocols_are_rejected(self):
+        for target in ("https://codeload.github.com/archive.tar.gz",
+                       "http://example.invalid/archive.tar.gz",
+                       "ftp://example.invalid/archive.tar.gz", "file:///untrusted-archive.tar.gz"):
+            requested_urls = []
+
+            class RedirectResponse(common.urllib.request.HTTPSHandler):
+                def https_open(self, request):
+                    requested_urls.append(request.full_url)
+                    headers = Message()
+                    headers["Location"] = target
+                    redirect = request.full_url == DownloadTest.URL
+                    response = urllib.response.addinfourl(
+                        io.BytesIO(b"" if redirect else b"expected"), headers,
+                        request.full_url, 302 if redirect else 200,
+                    )
+                    response.msg = "Found" if redirect else "OK"
+                    return response
+
+            opener = common.urllib.request.build_opener(common.HTTPSOnlyHandler(), RedirectResponse())
+            with self.subTest(target=target), \
+                    patch.object(common.urllib.request, "build_opener", return_value=opener), \
+                    patch.object(common.time, "sleep"):
+                if target.startswith("https:"):
+                    self.assertEqual(common.download_archive({"url": self.URL}), b"expected")
+                    self.assertEqual(requested_urls, [self.URL, target])
+                else:
+                    with self.assertRaises((ValueError, common.urllib.error.HTTPError)):
+                        common.download_archive({"url": self.URL})
+                    self.assertTrue(requested_urls)
+                    self.assertEqual(set(requested_urls), {self.URL})
 
 
 if __name__ == "__main__":
