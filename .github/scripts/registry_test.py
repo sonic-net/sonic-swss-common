@@ -1,0 +1,437 @@
+"""Exercise Common publication with archive fixtures and isolated Git repos."""
+
+from contextlib import ExitStack
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import MagicMock, patch
+
+import publish_registry as publisher
+import registry_common as common
+import swss_common_registry as adapter
+
+
+OLD_COMMIT = "a" * 40
+COMMIT = "b" * 40
+OLD_VERSION = "0.0.9-" + OLD_COMMIT
+VERSION = "0.0.10-" + COMMIT
+MODULE = "sonic-swss-common"
+REPOSITORY = "sonic-net/" + MODULE
+DECLARATION = (
+    'module(\n    name = "sonic-swss-common",\n    version = "0.0.9",\n)\n'
+    'bazel_dep(name = "sonic-build-infra", version = "0.0.45")\n'
+)
+RUNTIME_SCRIPT = "tools/bazel/runtime/prepare.py"
+RUNTIME = b"print('prepare test runtime')\n"
+
+
+def archive(commit, changes=None):
+    files = {
+        "MODULE.bazel": DECLARATION.encode(),
+        "BUILD.bazel": b"exports_files(['MODULE.bazel'])\n",
+        "common/dbconnector.cpp": b"// Common source\n",
+        RUNTIME_SCRIPT: RUNTIME,
+    }
+    files.update(changes or {})
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as stream:
+        for name, data in files.items():
+            if data is None:
+                continue
+            member = tarfile.TarInfo(MODULE + "-" + commit + "/" + name)
+            member.mode, member.size = 0o644, len(data)
+            stream.addfile(member, io.BytesIO(data))
+    return output.getvalue()
+
+
+class RegistryFixture(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.registry = self.directory / "registry"
+        self.module = self.registry / "modules" / MODULE
+        self.release = self.module / OLD_VERSION
+        (self.release / "patches").mkdir(parents=True)
+        self.old_archive = archive(OLD_COMMIT)
+        self.archive = archive(COMMIT, {"common/dbconnector.cpp": b"// Common source fix\n"})
+        declaration = common.module_version(DECLARATION, MODULE, OLD_VERSION)
+        (self.release / "MODULE.bazel").write_text(declaration)
+        patch_data = adapter.version_patch(DECLARATION, declaration)
+        (self.release / "patches" / adapter.PATCH).write_bytes(patch_data)
+        (self.release / "presubmit.json").write_bytes(common.json_bytes({
+            "architectures": ["amd64", "arm64"],
+            "consumer_deps": [{"name": "sonic-build-infra", "version": "0.0.45"}],
+            "build_targets": ["@sonic-swss-common//:common"],
+            "test_runtime_preparation": {
+                "script": RUNTIME_SCRIPT, "sha256": common.sha256(RUNTIME),
+            },
+        }))
+        (self.release / "source.json").write_bytes(common.json_bytes({
+            "url": f"https://github.com/{REPOSITORY}/archive/{OLD_COMMIT}.tar.gz",
+            "strip_prefix": MODULE + "-" + OLD_COMMIT,
+            "integrity": common.integrity(self.old_archive),
+            "patches": {adapter.PATCH: common.integrity(patch_data)},
+            "patch_strip": 1,
+        }))
+        (self.module / "metadata.json").write_bytes(common.json_bytes({"versions": [OLD_VERSION]}))
+
+    def snapshot(self):
+        return {str(path.relative_to(self.module)): path.read_bytes()
+                for path in self.module.rglob("*") if path.is_file()}
+
+    def prepare(self, **kwargs):
+        return adapter.prepare_release(self.registry, COMMIT,
+                                       kwargs.get("archive", self.archive), self.old_archive)
+
+
+class CommonRecipeTest(RegistryFixture):
+    def test_candidate_patch_applies_and_old_release_inputs_are_preserved(self):
+        before = self.snapshot()
+        version = self.prepare()
+        self.assertEqual(version, VERSION)
+        directory, source = adapter.recipe(self.registry, version)
+        self.assertEqual(source["integrity"], common.integrity(self.archive))
+        self.assertIn(COMMIT, source["url"])
+        self.assertNotEqual(source["patches"][adapter.PATCH],
+                            json.loads(before[OLD_VERSION + "/source.json"])["patches"][adapter.PATCH])
+        checkout = self.directory / "source"
+        checkout.mkdir()
+        (checkout / "MODULE.bazel").write_text(DECLARATION)
+        common.run("git", "apply", "--check", str(directory / "patches" / adapter.PATCH), cwd=checkout)
+        common.run("git", "apply", str(directory / "patches" / adapter.PATCH), cwd=checkout)
+        self.assertEqual((checkout / "MODULE.bazel").read_bytes(),
+                         (directory / "MODULE.bazel").read_bytes())
+        self.assertEqual((directory / "presubmit.json").read_bytes(),
+                         (self.release / "presubmit.json").read_bytes())
+        for name, data in before.items():
+            if name != "metadata.json":
+                self.assertEqual((self.module / name).read_bytes(), data)
+        self.assertEqual(json.loads((self.module / "metadata.json").read_bytes())["versions"],
+                         [OLD_VERSION, VERSION])
+
+    def test_native_version_increase_is_not_replaced_by_a_lower_version(self):
+        declaration = DECLARATION.replace('"0.0.9"', '"1.0.0"')
+        version = self.prepare(archive=archive(COMMIT, {"MODULE.bazel": declaration.encode()}))
+        self.assertEqual(version, "1.0.0-" + COMMIT)
+
+    def test_module_metadata_and_attested_runtime_changes_require_manual_review(self):
+        for changes, reason in (
+            ({"MODULE.bazel": DECLARATION.replace('"0.0.45"', '"0.0.46"').encode()},
+             "Module metadata changed"),
+            ({RUNTIME_SCRIPT: b"print('new runtime setup')\n"}, "Runtime preparation script changed"),
+        ):
+            with self.subTest(changes=changes):
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare(archive=archive(COMMIT, changes))
+                self.assertEqual(before, self.snapshot())
+
+    def test_corrupt_or_unexpected_packaging_is_rejected_before_writing(self):
+        source_path = self.release / "source.json"
+        original = source_path.read_bytes()
+        for change in (
+            lambda source: source["patches"].update({adapter.PATCH: "sha256-invalid"}),
+            lambda source: source["patches"].update({"extra.patch": "sha256-invalid"}),
+            lambda source: source.update({"url": "https://example.invalid/Common.tar.gz"}),
+            lambda source: source.update({"patch_strip": 0}),
+            lambda source: source.update({"overlay": {"MODULE.bazel": "sha256-invalid"}}),
+        ):
+            with self.subTest(change=change):
+                source = json.loads(original)
+                change(source)
+                source_path.write_bytes(common.json_bytes(source))
+                before = self.snapshot()
+                with self.assertRaises(ValueError):
+                    self.prepare()
+                self.assertEqual(before, self.snapshot())
+        source_path.write_bytes(original)
+
+    def test_hidden_non_version_patch_changes_are_rejected(self):
+        source_path = self.release / "source.json"
+        source = json.loads(source_path.read_bytes())
+        path = self.release / "patches" / adapter.PATCH
+        path.write_bytes(path.read_bytes() + b"\n# Extra packaging change\n")
+        source["patches"][adapter.PATCH] = common.integrity(path.read_bytes())
+        source_path.write_bytes(common.json_bytes(source))
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "not a version-only patch"):
+            self.prepare()
+        self.assertEqual(before, self.snapshot())
+
+    def test_yanked_commit_is_not_automatically_republished(self):
+        (self.module / "metadata.json").write_bytes(common.json_bytes({
+            "versions": [OLD_VERSION, VERSION], "yanked_versions": {VERSION: "bad release"},
+        }))
+        with self.assertRaises(common.PublicationPending):
+            adapter.published_version(self.registry, COMMIT)
+        with self.assertRaisesRegex(ValueError, "yanked"):
+            self.prepare()
+
+    def test_partial_or_unsafe_archive_does_not_create_a_candidate(self):
+        for candidate in (
+            archive("c" * 40), b"not a gzip archive",
+            archive(COMMIT, {"../escape": b"unsafe"}),
+            archive(COMMIT, {"common/dbconnector.cpp": None}),
+        ):
+            with self.subTest(candidate=candidate[:10]):
+                before = self.snapshot()
+                with self.assertRaises((ValueError, tarfile.TarError)):
+                    self.prepare(archive=candidate)
+                self.assertEqual(before, self.snapshot())
+
+
+class PublisherTest(RegistryFixture):
+    def setUp(self):
+        super().setUp()
+        environment = patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        common.git(self.registry, "init", "--quiet", "--initial-branch=main")
+        common.git(self.registry, "config", "user.name", "Fixture bot")
+        common.git(self.registry, "config", "user.email", "fixture@example.invalid")
+        common.git(self.registry, "config", "commit.gpgsign", "false")
+        planner = self.registry / "ci/registry_ci.py"
+        planner.parent.mkdir()
+        planner.write_text(textwrap.dedent("""
+            import json, os, pathlib, re, sys
+            assert re.fullmatch("[0-9a-f]{40}", sys.argv[sys.argv.index("--head") + 1])
+            version = json.loads(pathlib.Path("modules/sonic-swss-common/metadata.json").read_text())["versions"][-1]
+            output = pathlib.Path(sys.argv[sys.argv.index("--output") + 1])
+            output.write_text(json.dumps({"include": [
+                {"module": "sonic-swss-common", "version": version, "architecture": arch}
+                for arch in os.environ.get("TEST_ARCHITECTURES", "amd64,arm64").split(",")
+            ]}))
+        """))
+        common.git(self.registry, "add", ".")
+        common.git(self.registry, "commit", "--quiet", "-m", "published baseline")
+        self.base = common.git(self.registry, "rev-parse", "HEAD")
+        self.fork = self.directory / "fork.git"
+        common.run("git", "init", "--quiet", "--bare", str(self.fork))
+        self.run_result = {
+            "repository": {"full_name": REPOSITORY}, "head_repository": {"full_name": REPOSITORY},
+            "head_sha": COMMIT, "head_branch": "master", "path": ".github/workflows/bazel.yml",
+            "event": "push", "status": "completed", "conclusion": "success",
+        }
+        self.prs = []
+        self.pr_files = {}
+        self.calls = []
+        self.downloads = []
+        self.comparison = "ahead"
+
+    def fake_run(self, *args, cwd=None):
+        self.calls.append(args)
+        if args[:2] == ("gh", "api"):
+            if "/compare/" in args[2]:
+                return json.dumps({"status": self.comparison})
+            if "/pulls/" in args[2] and "/files?" in args[2]:
+                self.assertIn("--paginate", args)
+                self.assertEqual(args[args.index("--jq") + 1], ".[] | @json")
+                number = int(args[2].split("/pulls/")[1].split("/")[0])
+                return "\n".join(json.dumps(item) for page in self.pr_files[number] for item in page)
+            return json.dumps(self.run_result)
+        if args[:3] == ("gh", "pr", "list"):
+            return json.dumps(self.prs)
+        if args[:3] == ("gh", "pr", "create"):
+            return "https://github.com/sonic-net/sonic-bazel-registry/pull/42"
+        return common.run(*args, cwd=cwd)
+
+    def fake_git(self, directory, *args):
+        self.calls.append(("git", *args))
+        if "push" in args:
+            return common.git(directory, "push", str(self.fork), args[-1])
+        if args[0] in ("ls-remote", "fetch"):
+            args = (args[0], *(str(self.fork) if arg.startswith("https://github.com/") else arg
+                               for arg in args[1:]))
+        return common.git(directory, *args)
+
+    def fake_download(self, source):
+        self.downloads.append(source)
+        return self.old_archive if OLD_COMMIT in source["url"] else self.archive
+
+    def propose(self, **kwargs):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(publisher, "run", self.fake_run))
+            stack.enter_context(patch.object(publisher, "git", self.fake_git))
+            stack.enter_context(patch.object(publisher, "download_archive", self.fake_download))
+            publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
+                              "fixture-bot/sonic-bazel-registry", "Fixture bot",
+                              "fixture@example.invalid", **kwargs)
+
+    def remote_refs(self):
+        return common.run("git", "--git-dir=" + str(self.fork), "for-each-ref", "--format=%(refname)")
+
+    def test_publish_uses_exact_tested_commit_and_plans_before_push(self):
+        self.propose()
+        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12]
+        self.assertEqual(self.remote_refs(), branch)
+        created = next(call for call in self.calls if call[:3] == ("gh", "pr", "create"))
+        body = created[created.index("--body") + 1]
+        self.assertIn(VERSION, body)
+        self.assertIn("/actions/runs/123", body)
+        self.assertIn("Builds/tests have not run", body)
+        planner_index = next(i for i, call in enumerate(self.calls) if "ci/registry_ci.py" in call)
+        push_index = next(i for i, call in enumerate(self.calls) if "push" in call)
+        self.assertLess(planner_index, push_index)
+        self.assertNotIn("--force", self.calls[push_index])
+
+    def test_wrong_failed_or_untrusted_source_run_never_publishes(self):
+        for variant in (
+            {"head_sha": OLD_COMMIT}, {"event": "pull_request"}, {"head_branch": "feature"},
+            {"conclusion": "failure"}, {"status": "in_progress"},
+            {"path": ".github/workflows/other.yml"},
+            {"head_repository": {"full_name": "untrusted/fork"}},
+            {"repository": {"full_name": "untrusted/fork"}},
+        ):
+            with self.subTest(variant=variant):
+                original = copy.deepcopy(self.run_result)
+                self.run_result.update(variant)
+                with self.assertRaisesRegex(ValueError, "successful upstream"):
+                    self.propose()
+                self.run_result = original
+                self.assertFalse(self.downloads)
+                self.assertFalse(self.remote_refs())
+
+    def test_non_opted_in_modules_and_forks_are_rejected(self):
+        for module, repository in (("other", REPOSITORY), (MODULE, "untrusted/fork")):
+            with self.subTest(module=module, repository=repository):
+                with self.assertRaises(ValueError):
+                    publisher.configuration(module, repository)
+
+    def test_conflicts_beyond_first_page_including_renames_defer_publication(self):
+        self.prs = [{"number": 12, "changedFiles": 101, "url": "https://example.invalid/pr/12"}]
+        first_page = [{"filename": f"modules/another-module/file-{index}"} for index in range(100)]
+        for conflict in (
+            {"filename": "modules/sonic-swss-common/metadata.json"},
+            {"filename": "modules/another-module/moved.json",
+             "previous_filename": "modules/sonic-swss-common/metadata.json"},
+        ):
+            with self.subTest(conflict=conflict):
+                self.pr_files[12] = [first_page, [conflict]]
+                self.propose()
+                self.assertFalse(self.downloads)
+                self.assertFalse(self.remote_refs())
+
+    def test_incomplete_or_duplicate_file_listing_blocks_publication(self):
+        self.prs = [{"number": 12, "changedFiles": 101, "url": "https://example.invalid/pr/12"}]
+        first_page = [{"filename": f"modules/another-module/file-{index}"} for index in range(100)]
+        for pages in ([first_page], [first_page, [first_page[0]]]):
+            with self.subTest(page_lengths=[len(page) for page in pages]):
+                self.pr_files[12] = pages
+                with self.assertRaisesRegex(ValueError, "Incomplete file listing"):
+                    self.propose()
+                self.assertFalse(self.downloads)
+                self.assertFalse(self.remote_refs())
+
+    def test_unrelated_open_pr_does_not_block_publication(self):
+        self.prs = [{"number": 12, "changedFiles": 1, "url": "https://example.invalid/pr/12"}]
+        self.pr_files[12] = [[{"filename": "modules/another-module/metadata.json"}]]
+        self.propose()
+        self.assertTrue(self.remote_refs())
+
+    def test_out_of_order_successful_run_cannot_publish_older_source(self):
+        self.comparison = "behind"
+        self.propose()
+        self.assertFalse(self.downloads)
+        self.assertFalse(self.remote_refs())
+
+    def test_divergent_source_history_requires_review(self):
+        self.comparison = "diverged"
+        with self.assertRaisesRegex(ValueError, "diverged"):
+            self.propose()
+        self.assertFalse(self.downloads)
+        self.assertFalse(self.remote_refs())
+
+    def test_published_commit_is_idempotent(self):
+        self.prepare()
+        self.propose()
+        self.assertFalse(self.downloads)
+        self.assertFalse(self.remote_refs())
+
+    def test_missing_architecture_validation_prevents_publication(self):
+        with patch.dict(os.environ, TEST_ARCHITECTURES="amd64"):
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                self.propose()
+        self.assertFalse(self.remote_refs())
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_dry_run_never_pushes_or_opens_a_pr(self):
+        self.propose(dry_run=True)
+        self.assertFalse(self.remote_refs())
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_retry_after_push_recovers_existing_identical_branch(self):
+        def fail_pr(*args, **kwargs):
+            if args[:3] == ("gh", "pr", "create"):
+                raise subprocess.CalledProcessError(1, args)
+            return self.fake_run(*args, **kwargs)
+        with patch.object(publisher, "run", fail_pr), patch.object(publisher, "git", self.fake_git), \
+                patch.object(publisher, "download_archive", self.fake_download):
+            with self.assertRaises(subprocess.CalledProcessError):
+                publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
+                                  "fixture-bot/sonic-bazel-registry", "Fixture bot", "fixture@example.invalid")
+        common.git(self.registry, "reset", "--hard", self.base)
+        self.calls.clear()
+        self.propose()
+        self.assertFalse(any("push" in call for call in self.calls))
+        self.assertTrue(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_existing_branch_with_unvalidated_changes_is_not_reused(self):
+        self.propose()
+        planner = self.registry / "ci/registry_ci.py"
+        planner.write_text(planner.read_text() + "\n# Unvalidated remote change\n")
+        common.git(self.registry, "add", ".")
+        common.git(self.registry, "commit", "--quiet", "-m", "unvalidated unrelated change")
+        branch = "refs/heads/bazel-registry-sonic-swss-common-" + COMMIT[:12]
+        common.git(self.registry, "push", str(self.fork), "HEAD:" + branch)
+        common.git(self.registry, "reset", "--hard", self.base)
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "different contents"):
+            self.propose()
+        self.assertEqual(common.git(self.registry, "rev-parse", "FETCH_HEAD:modules/" + MODULE),
+                         common.git(self.registry, "rev-parse", "HEAD:modules/" + MODULE))
+        self.assertFalse(any("push" in call for call in self.calls))
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_latest_successful_run_can_reconcile_a_deferred_commit(self):
+        config, _ = publisher.configuration(MODULE, REPOSITORY)
+        with patch.object(publisher, "run", return_value=json.dumps({
+            "workflow_runs": [{"head_sha": COMMIT, "id": 123}],
+        })) as request:
+            self.assertEqual(publisher.latest_successful_run(config), (COMMIT, "123"))
+        self.assertIn("event=push&status=success", request.call_args.args[2])
+        with patch.object(publisher, "run", return_value='{"workflow_runs":[]}'):
+            self.assertIsNone(publisher.latest_successful_run(config))
+
+    def test_pr_template_is_preserved_in_generated_body(self):
+        template = self.registry / ".github/pull_request_template.md"
+        template.parent.mkdir()
+        template.write_text("## Motivation\n<!-- keep this -->\n- [ ] Reviewed\n")
+        body = publisher.publication_body(self.registry, MODULE, VERSION,
+                                          REPOSITORY, COMMIT, "123", "planner command")
+        self.assertTrue(body.startswith(template.read_text()))
+
+
+class DownloadTest(unittest.TestCase):
+    def test_corrupt_download_is_not_accepted(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.read.return_value = b"corrupt"
+        with patch.object(common.urllib.request, "urlopen", return_value=response):
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                common.download_archive({"url": "https://github.com/source/archive/commit.tar.gz",
+                                         "integrity": common.integrity(b"expected")})
+
+
+if __name__ == "__main__":
+    unittest.main()
