@@ -203,6 +203,11 @@ class CommonRecipeTest(RegistryFixture):
 class PublisherTest(RegistryFixture):
     def setUp(self):
         super().setUp()
+        config = self.directory / "registry-modules.json"
+        config.write_bytes(publisher.CONFIG.read_bytes())
+        config_patch = patch.object(publisher, "CONFIG", config)
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
         environment = patch.dict(os.environ, {
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         })
@@ -239,10 +244,13 @@ class PublisherTest(RegistryFixture):
         self.calls = []
         self.downloads = []
         self.comparison = "ahead"
+        self.remote_baseline = self.base
 
     def fake_run(self, *args, cwd=None):
         self.calls.append(args)
         if args[:2] == ("gh", "api"):
+            if "/git/ref/heads/main" in args[2]:
+                return json.dumps({"object": {"sha": self.remote_baseline}})
             if "/compare/" in args[2]:
                 return json.dumps({"status": self.comparison})
             if "/pulls/" in args[2] and "/files?" in args[2]:
@@ -272,12 +280,20 @@ class PublisherTest(RegistryFixture):
 
     def propose(self, **kwargs):
         with ExitStack() as stack:
-            stack.enter_context(patch.object(publisher, "run", self.fake_run))
+            if publisher.run is common.run:
+                stack.enter_context(patch.object(publisher, "run", self.fake_run))
             stack.enter_context(patch.object(publisher, "git", self.fake_git))
             stack.enter_context(patch.object(publisher, "download_archive", self.fake_download))
+            self.remote_baseline = common.git(self.registry, "rev-parse", "HEAD")
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
                               "fixture-bot/sonic-bazel-registry", "Fixture bot",
-                              "fixture@example.invalid", **kwargs)
+                              "fixture@example.invalid",
+                              plan_dir=None if kwargs.get("dry_run") else directory, **kwargs)
+            if (directory / "proposal.json").is_file():
+                common.git(self.registry, "reset", "--hard", self.remote_baseline)
+                publisher.publish_plan(self.registry, directory, MODULE, REPOSITORY,
+                                       "fixture-bot/sonic-bazel-registry")
 
     def remote_refs(self):
         return common.run("git", "--git-dir=" + str(self.fork), "for-each-ref", "--format=%(refname)")
@@ -303,6 +319,7 @@ class PublisherTest(RegistryFixture):
             {"path": ".github/workflows/other.yml"},
             {"head_repository": {"full_name": "untrusted/fork"}},
             {"repository": {"full_name": "untrusted/fork"}},
+            {"head_repository": None}, {"repository": None},
         ):
             with self.subTest(variant=variant):
                 original = copy.deepcopy(self.run_result)
@@ -389,8 +406,7 @@ class PublisherTest(RegistryFixture):
         with patch.object(publisher, "run", fail_pr), patch.object(publisher, "git", self.fake_git), \
                 patch.object(publisher, "download_archive", self.fake_download):
             with self.assertRaises(subprocess.CalledProcessError):
-                publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
-                                  "fixture-bot/sonic-bazel-registry", "Fixture bot", "fixture@example.invalid")
+                self.propose()
         common.git(self.registry, "reset", "--hard", self.base)
         self.calls.clear()
         self.propose()
@@ -406,8 +422,7 @@ class PublisherTest(RegistryFixture):
         with patch.object(publisher, "run", fail_pr), patch.object(publisher, "git", self.fake_git), \
                 patch.object(publisher, "download_archive", self.fake_download):
             with self.assertRaises(subprocess.CalledProcessError):
-                publisher.propose(self.registry, MODULE, REPOSITORY, COMMIT, "123",
-                                  "fixture-bot/sonic-bazel-registry", "Fixture bot", "fixture@example.invalid")
+                self.propose()
         previous_branch = self.remote_refs()
         previous_head = common.run("git", "--git-dir=" + str(self.fork), "rev-parse", previous_branch)
         common.git(self.registry, "reset", "--hard", self.base)
@@ -470,6 +485,100 @@ class PublisherTest(RegistryFixture):
                                           REPOSITORY, COMMIT, "123", "planner command")
         self.assertTrue(body.startswith(template.read_text()))
 
+    def test_candidate_bundle_cannot_modify_unrelated_registry_files(self):
+        original = publisher.publish_plan
+
+        def tamper(registry, plan_dir, *args):
+            proposal = json.loads((plan_dir / "proposal.json").read_bytes())
+            common.git(registry, "fetch", "--quiet", str(plan_dir / "candidate.bundle"), "HEAD")
+            common.git(registry, "checkout", "--quiet", "--detach", proposal["head"])
+            (registry / "unrelated.txt").write_text("unreviewed\n")
+            common.git(registry, "add", ".")
+            tree = common.git(registry, "write-tree")
+            head = common.git(registry, "commit-tree", tree, "-p", proposal["baseline"], "-m", "tampered")
+            common.git(registry, "checkout", "--quiet", "--detach", head)
+            (plan_dir / "candidate.bundle").unlink()
+            common.git(registry, "bundle", "create", str(plan_dir / "candidate.bundle"),
+                       proposal["baseline"] + "..HEAD")
+            proposal.update(head=head, tree=tree)
+            (plan_dir / "proposal.json").write_bytes(common.json_bytes(proposal))
+            common.git(registry, "checkout", "--quiet", "--detach", proposal["baseline"])
+            return original(registry, plan_dir, *args)
+
+        with patch.object(publisher, "publish_plan", side_effect=tamper):
+            with self.assertRaisesRegex(ValueError, "unrelated registry files"):
+                self.propose()
+        self.assertFalse(self.remote_refs())
+
+    def test_competing_pr_after_planning_defers_creation(self):
+        original = publisher.validate_candidate
+
+        def compete(*args):
+            original(*args)
+            self.prs = [{"number": 12, "changedFiles": 1, "url": "https://example.invalid/pr/12"}]
+            self.pr_files[12] = [[{"filename": "modules/" + MODULE + "/metadata.json"}]]
+
+        with patch.object(publisher, "validate_candidate", side_effect=compete):
+            self.propose()
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_multiple_module_configuration_fails_instead_of_selecting_first(self):
+        modules = json.loads(publisher.CONFIG.read_bytes())
+        modules["another-module"] = modules[MODULE]
+        publisher.CONFIG.write_bytes(common.json_bytes(modules))
+        with self.assertRaisesRegex(ValueError, "sole opted-in module"):
+            publisher.configuration(MODULE, REPOSITORY)
+
+    def test_planning_exports_without_pushing_or_creating_a_pr(self):
+        with patch.object(publisher, "publish_plan") as publishing:
+            self.propose()
+        publishing.assert_called_once()
+        self.assertFalse(self.remote_refs())
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_privileged_phase_does_not_execute_registry_code(self):
+        original = publisher.publish_plan
+
+        def publish(*args):
+            original_run = publisher.run
+
+            def trusted_run(*command, **kwargs):
+                self.assertNotIn("ci/registry_ci.py", command)
+                return original_run(*command, **kwargs)
+
+            with patch.object(adapter, "recipe", side_effect=AssertionError("Registry code in publisher")), \
+                    patch.object(adapter, "prepare_release", side_effect=AssertionError("Preparing with secret")), \
+                    patch.object(publisher, "run", side_effect=trusted_run), \
+                    patch.dict(os.environ, GH_TOKEN="fixture-write-token"):
+                return original(*args)
+
+        with patch.object(publisher, "publish_plan", side_effect=publish):
+            self.propose()
+        self.assertTrue(self.remote_refs())
+
+    def test_registry_advancement_after_planning_defers_creation(self):
+        original = publisher.validate_candidate
+
+        def advance(*args):
+            original(*args)
+            self.remote_baseline = "c" * 40
+
+        with patch.object(publisher, "validate_candidate", side_effect=advance):
+            self.propose()
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
+    def test_same_tree_with_a_different_parent_is_not_reused(self):
+        self.propose()
+        branch = self.remote_refs()
+        duplicate = common.git(self.registry, "commit-tree", "HEAD^{tree}",
+                               "-p", "HEAD", "-m", "same tree with wrong parent")
+        common.git(self.registry, "push", str(self.fork), duplicate + ":" + branch)
+        common.git(self.registry, "reset", "--hard", self.base)
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "baseline parent"):
+            self.propose()
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in self.calls))
+
 
 class DownloadTest(unittest.TestCase):
     URL = "https://github.com/source/archive/commit.tar.gz"
@@ -477,8 +586,8 @@ class DownloadTest(unittest.TestCase):
     def response(self, data=b"expected"):
         response = MagicMock()
         response.__enter__.return_value = response
-        response.status = 200
-        response.read.return_value = data
+        response.getcode.return_value = 200
+        response.read.side_effect = io.BytesIO(data).read
         return response
 
     def test_corrupt_download_is_not_accepted(self):
@@ -512,6 +621,39 @@ class DownloadTest(unittest.TestCase):
                 self.assertIs(raised.exception, error)
                 self.assertEqual(build_opener.return_value.open.call_count, 3)
                 self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_permanent_http_errors_are_not_retried_but_transient_http_errors_are(self):
+        for status in (401, 403, 404, 429, 503):
+            error = common.urllib.error.HTTPError(self.URL, status, "HTTP error", {}, None)
+            with self.subTest(status=status), \
+                    patch.object(common.urllib.request, "build_opener") as build_opener, \
+                    patch.object(common.time, "sleep") as sleep:
+                build_opener.return_value.open.side_effect = [error, self.response()]
+                if status < 500 and status != 429:
+                    with self.assertRaises(common.urllib.error.HTTPError):
+                        common.download_archive({"url": self.URL})
+                    sleep.assert_not_called()
+                    self.assertEqual(build_opener.return_value.open.call_count, 1)
+                else:
+                    self.assertEqual(common.download_archive({"url": self.URL}), b"expected")
+                    sleep.assert_called_once_with(1)
+
+    def test_download_size_limit_is_enforced_without_a_content_length(self):
+        with patch.object(common, "MAX_ARCHIVE_BYTES", 8), \
+                patch.object(common.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = self.response()
+            self.assertEqual(common.download_archive({"url": self.URL}), b"expected")
+            build_opener.return_value.open.return_value = self.response(b"too large")
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                common.download_archive({"url": self.URL})
+
+    def test_module_version_handles_utf8_byte_offsets_and_reports_invalid_declarations(self):
+        text = f'module(name = "{MODULE}", repo_name = "caf\u00e9", version = "{OLD_VERSION}")\n'
+        self.assertEqual(common.module_version(text, MODULE, VERSION),
+                         text.replace(OLD_VERSION, VERSION))
+        for malformed in ("module(", f'module(name = "{MODULE}", version = unknown)'):
+            with self.assertRaisesRegex(ValueError, "Invalid MODULE.bazel"):
+                common.module_version(malformed, MODULE)
 
     def test_non_https_downloads_are_rejected(self):
         for url in ("file:///untrusted-archive.tar.gz", "http://example.invalid/archive.tar.gz",
