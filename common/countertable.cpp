@@ -250,13 +250,48 @@ void MacsecCounter::cachingKey(const CounterTable& t)
 
 CounterTable::CounterTable(const DBConnector *db, const string &tableName)
     : TableBase(tableName, SonicDBConfig::getSeparator(db))
-    , m_countersDB(db->newConnector(0))
 {
-    unique_ptr<DBConnector> ptr(new DBConnector(GB_COUNTERS_DB, *m_countersDB));
-    m_gbcountersDB = std::move(ptr);
+    connect(*db);
 }
 
 bool CounterTable::get(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
+{
+    try
+    {
+        return getOnce(counter, name, values);
+    }
+    catch (const RedisError &e)
+    {
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnecting", e.what());
+        connect(*m_countersDB);
+        return getOnce(counter, name, values);
+    }
+}
+
+bool CounterTable::hget(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
+{
+    try
+    {
+        return hgetOnce(counter, name, field, value);
+    }
+    catch (const RedisError &e)
+    {
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnecting", e.what());
+        connect(*m_countersDB);
+        return hgetOnce(counter, name, field, value);
+    }
+}
+
+// Also used after a transport error: hiredis cannot reuse a failed context.
+void CounterTable::connect(const DBConnector &db)
+{
+    unique_ptr<DBConnector> counters(db.newConnector(0));
+    unique_ptr<DBConnector> gbcounters(new DBConnector(GB_COUNTERS_DB, *counters));
+    m_countersDB = std::move(counters);
+    m_gbcountersDB = std::move(gbcounters);
+}
+
+bool CounterTable::getOnce(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
 {
     if (counter.usingLuaTable(*this, name))
     {
@@ -278,7 +313,7 @@ bool CounterTable::get(const Counter &counter, const std::string &name, std::vec
 }
 
 
-bool CounterTable::hget(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
+bool CounterTable::hgetOnce(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
 {
     if (counter.usingLuaTable(*this, name))
     {

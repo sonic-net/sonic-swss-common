@@ -246,3 +246,63 @@ TEST(Counter, reusesConnections)
 
     deinitCounterDB();
 }
+
+static void killConnection(DBConnector &admin, DBConnector *conn)
+{
+    RedisReply id(conn, "CLIENT ID", REDIS_REPLY_INTEGER);
+    RedisReply r(&admin, "CLIENT KILL ID " + to_string(id.getContext()->integer), REDIS_REPLY_INTEGER);
+    EXPECT_EQ(r.getContext()->integer, 1);
+}
+
+static void killClients(DBConnector &admin, CounterTable &counterTable)
+{
+    killConnection(admin, counterTable.getCountersDB().get());
+    killConnection(admin, counterTable.getGbcountersDB().get());
+}
+
+TEST(Counter, recoversDroppedConnection)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+    DBConnector admin("COUNTERS_DB", 0, true);
+
+    // With the port OID cache on, a read resolves its key without touching redis first.
+    KeyCache<string> &cache = PortCounter::keyCacheInstance();
+    cache.enable(counterTable);
+    struct CacheGuard { KeyCache<string> &c; ~CacheGuard() { c.disable(); } } guard{cache};
+
+    string value;
+    vector<FieldValueTuple> values;
+    EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "1");
+
+    killClients(admin, counterTable);
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", values)));
+    EXPECT_EQ(values.size(), port_stats.size());
+
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "1");
+
+    // UNION reads of a gearbox port run the Lua script on the replaced connector.
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "3");
+
+    killClients(admin, counterTable);
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values)));
+    EXPECT_EQ(values.size(), port_stats.size());
+
+    deinitCounterDB();
+}
