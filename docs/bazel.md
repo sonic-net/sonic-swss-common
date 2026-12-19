@@ -180,8 +180,8 @@ targets=(
   //:swssloglevel
   //crates/swss-common:bindings_dir
   //crates/swss-common:swss_common
-  //crates/swss-common:swss_common_test
-  //tools/bazel/rust:shared_serde_test
+  //tools/bazel/own_rust:swss_common_test
+  //tools/bazel/own_rust:shared_serde_test
   //dist:libswsscommon_pkg
   //dist:libswsscommon_pkg.debug_symbols
   //dist:libswsscommon_sdk
@@ -354,8 +354,8 @@ link to `//:libswsscommon_shared`. The default library has Cargo's `async`
 feature disabled. Its four existing unit tests run without a Redis server:
 
 ```sh
-bazel test //crates/swss-common:swss_common_test \
-  //tools/bazel/rust:shared_serde_test
+bazel test //tools/bazel/own_rust:swss_common_test \
+  //tools/bazel/own_rust:shared_serde_test
 ```
 
 Add `--config=aarch64` on native ARM64. CI runs the library and unit tests on
@@ -375,11 +375,11 @@ Select the matching pair: Rust types from separately compiled Common variants
 are distinct. Consumers must not compile another copy of Common or its testing
 crate. Both variants reuse `sonic-rust-deps` for their third-party dependencies.
 
-`//tools/bazel/rust:testing_interface_test` and
-`//tools/bazel/rust:async_testing_interface_test` verify the shared public types
+`//tools/bazel/own_rust:testing_interface_test` and
+`//tools/bazel/own_rust:async_testing_interface_test` verify the shared public types
 and Serde traits. The async test also executes Common's blocking-task adapter
 with the shared Tokio runtime, using an invalid socket string so it needs no
-host Redis server. `//crates/swss-common:swss_common_async_test` runs the existing
+host Redis server. `//tools/bazel/own_rust:swss_common_async_test` runs the existing
 Common unit tests with async enabled. CI runs and retains all these results in
 both existing YANG modes.
 
