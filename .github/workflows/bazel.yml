@@ -29,7 +29,7 @@ jobs:
     name: Bazel (AMD64)
     if: ${{ always() }}
     needs: native-amd64
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Require both native feature modes
         env:
@@ -50,7 +50,7 @@ jobs:
     name: Bazel (ARM64)
     if: ${{ always() }}
     needs: native-arm64
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Require both native feature modes
         env:
@@ -147,10 +147,10 @@ jobs:
 
   declared-native-link:
     name: Declared native libraries (AMD64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
       # Match the existing native jobs' explicit Linux-sandbox permissions.
       options: >-
         --cap-add=SYS_ADMIN
@@ -208,7 +208,7 @@ jobs:
     name: Bazel queue validation
     if: ${{ always() && github.event_name == 'merge_group' }}
     needs: [native-amd64, bazel-amd64, native-arm64, bazel-arm64, cgo-headers, declared-native-link]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Require every Bazel job to succeed
