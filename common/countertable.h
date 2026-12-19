@@ -25,6 +25,10 @@ public:
     }
 
 private:
+    bool getOnce(const Counter &counter, const std::string &key, std::vector<FieldValueTuple> &values);
+    bool hgetOnce(const Counter &counter, const std::string &key, const std::string &field, std::string &value);
+    void connect(const DBConnector &db);
+
     std::unique_ptr<DBConnector> m_countersDB;
     std::unique_ptr<DBConnector> m_gbcountersDB;
 };

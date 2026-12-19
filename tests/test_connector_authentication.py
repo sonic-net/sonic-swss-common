@@ -1,9 +1,11 @@
 """Incremental connector coverage using the isolated native-auth fixture."""
 
+import json
 import subprocess
 import sys
 
 import pytest
+import redis
 from swsscommon import swsscommon as swss
 from test_redis_authentication import protected  # noqa: F401
 
@@ -65,6 +67,43 @@ def test_sonicv2_recovery_keeps_authentication(protected):
     assert writer.get("STATE_DB", "recovery", "field") == "before"
     writer.set("STATE_DB", "recovery", "field", "after")
     assert protected["writer"].hget("recovery", "field") == b"after"
+
+
+def test_countertable_recovery_keeps_authentication_and_db(protected):
+    metadata = protected["work"] / "counters_database_config.json"
+    sock = protected["socket"]
+    metadata.write_text(json.dumps({
+        "INSTANCES": {"redis": {"hostname": "127.0.0.1", "port": 0, "unix_socket_path": sock}},
+        "DATABASES": {name: {"id": dbid, "separator": sep, "instance": "redis"}
+                      for name, dbid, sep in [("STATE_DB", 6, "|"), ("COUNTERS_DB", 2, ":"),
+                                              ("GB_COUNTERS_DB", 10, ":")]},
+    }))
+    swss.SonicDBConfig.reset()
+    swss.SonicDBConfig.initialize(str(metadata))
+
+    oid, field = "oid:0x1000000000001", "SAI_PORT_STAT_IF_IN_ERRORS"
+    admin = {db: redis.Redis(unix_socket_path=sock, db=db, username="test-writer",
+                             password="test-only-password") for db in (0, 2)}
+    admin[2].hset("COUNTERS_PORT_NAME_MAP", "Ethernet0", oid)
+    admin[2].hset(f"COUNTERS:{oid}", field, "42")
+    # Same key with another value in DB 0: a reconnect that loses SELECT reads "7" instead.
+    admin[0].hset(f"COUNTERS:{oid}", field, "7")
+    # Reads now need the authenticated user, so a reconnect that loses AUTH fails.
+    admin[2].execute_command("ACL", "SETUSER", "default", "resetkeys")
+    # Only the table's connections remain for the kill below.
+    admin[0].connection_pool.disconnect()
+
+    table = swss.CounterTable(swss.DBConnector("COUNTERS_DB", 500, False, "", True))
+    port = swss.PortCounter(swss.PortCounter.Mode_ASIC)
+    cache = swss.PortCounter.keyCacheInstance()
+    cache.enable(table)
+    try:
+        assert list(table.hget(port, "Ethernet0", field)) == [True, "42"]
+        # The table's COUNTERS_DB and GB_COUNTERS_DB connections must both be dropped.
+        assert admin[2].execute_command("CLIENT", "KILL", "USER", "test-writer", "SKIPME", "yes") == 2
+        assert list(table.hget(port, "Ethernet0", field)) == [True, "42"]
+    finally:
+        cache.disable()
 
 
 @pytest.mark.parametrize("recover", [False, True])

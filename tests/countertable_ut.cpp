@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "common/schema.h"
 #include "common/countertable.h"
+#include "common/redisreply.h"
 
 using namespace std;
 using namespace swss;
@@ -208,6 +209,100 @@ TEST(Counter, basic)
 
     testPort(db, counterTable);
     testMacsec(db, counterTable);
+
+    deinitCounterDB();
+}
+
+static long long totalConnections(DBConnector &db)
+{
+    RedisReply r(&db, "INFO stats", REDIS_REPLY_STRING);
+    string info = r.getContext()->str;
+    const string field = "total_connections_received:";
+    auto pos = info.find(field);
+    EXPECT_NE(pos, string::npos);
+    return stoll(info.substr(pos + field.size()));
+}
+
+TEST(Counter, reusesConnections)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+
+    auto before = totalConnections(db);
+    for (int i = 0; i < 10; i++)
+    {
+        vector<FieldValueTuple> values;
+        string value;
+        EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::LINESIDE), "Ethernet0", values));
+        EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+        EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+        EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+    }
+    EXPECT_EQ(before, totalConnections(db));
+
+    deinitCounterDB();
+}
+
+static void killConnection(DBConnector &admin, DBConnector *conn)
+{
+    RedisReply id(conn, "CLIENT ID", REDIS_REPLY_INTEGER);
+    RedisReply r(&admin, "CLIENT KILL ID " + to_string(id.getContext()->integer), REDIS_REPLY_INTEGER);
+    EXPECT_EQ(r.getContext()->integer, 1);
+}
+
+static void killClients(DBConnector &admin, CounterTable &counterTable)
+{
+    killConnection(admin, counterTable.getCountersDB().get());
+    killConnection(admin, counterTable.getGbcountersDB().get());
+}
+
+TEST(Counter, recoversDroppedConnection)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+    DBConnector admin("COUNTERS_DB", 0, true);
+
+    // With the port OID cache on, a read resolves its key without touching redis first.
+    KeyCache<string> &cache = PortCounter::keyCacheInstance();
+    cache.enable(counterTable);
+    struct CacheGuard { KeyCache<string> &c; ~CacheGuard() { c.disable(); } } guard{cache};
+
+    string value;
+    vector<FieldValueTuple> values;
+    EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "1");
+
+    killClients(admin, counterTable);
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", values)));
+    EXPECT_EQ(values.size(), port_stats.size());
+
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "1");
+
+    // UNION reads of a gearbox port run the Lua script on the replaced connector.
+    killClients(admin, counterTable);
+    value.clear();
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0",
+                                                  "SAI_PORT_STAT_IF_IN_ERRORS", value)));
+    EXPECT_EQ(value, "3");
+
+    killClients(admin, counterTable);
+    EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values)));
+    EXPECT_EQ(values.size(), port_stats.size());
 
     deinitCounterDB();
 }
