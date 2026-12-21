@@ -155,14 +155,8 @@ jobs:
           //:swssloglevel
           //crates/swss-common:bindings_dir
           //crates/swss-common:swss_common
-          //crates/swss-common:swss_common_test
-          //crates/swss-common:swss_common_async_test
           //crates/swss-common-testing:swss_common_testing
           //crates/swss-common-testing:swss_common_testing_async
-          //tools/bazel/rust:testing_interface_test
-          //tools/bazel/rust:async_testing_interface_test
-          //tools/bazel/rust:shared_serde_test
-          //tools/bazel/rust/locked_source_test:caller_test
           //tools/bazel/own_rust:swss_common
           //tools/bazel/own_rust:swss_common_async
           //tools/bazel/own_rust:swss_common_testing
@@ -216,10 +210,10 @@ jobs:
           mkdir -p artifacts/yang artifacts/validation/yang
           cp artifacts/validation/effective.bazelrc artifacts/yang/effective.bazelrc
           cp MODULE.bazel.lock artifacts/yang/
-          cp bazel-testlogs/crates/swss-common/swss_common_test/test.xml bazel-testlogs/crates/swss-common/swss_common_test/test.log artifacts/validation/yang/
+          cp bazel-testlogs/tools/bazel/own_rust/swss_common_test/test.xml bazel-testlogs/tools/bazel/own_rust/swss_common_test/test.log artifacts/validation/yang/
           mkdir -p artifacts/validation/yang/shared-serde
-          cp bazel-testlogs/tools/bazel/rust/shared_serde_test/test.xml bazel-testlogs/tools/bazel/rust/shared_serde_test/test.log artifacts/validation/yang/shared-serde/
-          for target in crates/swss-common/swss_common_async_test tools/bazel/rust/testing_interface_test tools/bazel/rust/async_testing_interface_test tools/bazel/rust/locked_source_test/caller_test; do
+          cp bazel-testlogs/tools/bazel/own_rust/shared_serde_test/test.xml bazel-testlogs/tools/bazel/own_rust/shared_serde_test/test.log artifacts/validation/yang/shared-serde/
+          for target in tools/bazel/own_rust/swss_common_async_test tools/bazel/own_rust/testing_interface_test tools/bazel/own_rust/async_testing_interface_test; do
             mkdir -p "artifacts/validation/yang/rust-interfaces/$target"
             cp "bazel-testlogs/$target/test.xml" "bazel-testlogs/$target/test.log" "artifacts/validation/yang/rust-interfaces/$target/"
           done
@@ -278,14 +272,8 @@ jobs:
           //:swssloglevel
           //crates/swss-common:bindings_dir
           //crates/swss-common:swss_common
-          //crates/swss-common:swss_common_test
-          //crates/swss-common:swss_common_async_test
           //crates/swss-common-testing:swss_common_testing
           //crates/swss-common-testing:swss_common_testing_async
-          //tools/bazel/rust:testing_interface_test
-          //tools/bazel/rust:async_testing_interface_test
-          //tools/bazel/rust:shared_serde_test
-          //tools/bazel/rust/locked_source_test:caller_test
           //tools/bazel/own_rust:swss_common
           //tools/bazel/own_rust:swss_common_async
           //tools/bazel/own_rust:swss_common_testing
@@ -338,10 +326,10 @@ jobs:
           mkdir -p artifacts/no-yang artifacts/validation/no-yang
           cp artifacts/validation/effective.bazelrc artifacts/no-yang/effective.bazelrc
           cp MODULE.bazel.lock artifacts/no-yang/
-          cp bazel-testlogs/crates/swss-common/swss_common_test/test.xml bazel-testlogs/crates/swss-common/swss_common_test/test.log artifacts/validation/no-yang/
+          cp bazel-testlogs/tools/bazel/own_rust/swss_common_test/test.xml bazel-testlogs/tools/bazel/own_rust/swss_common_test/test.log artifacts/validation/no-yang/
           mkdir -p artifacts/validation/no-yang/shared-serde
-          cp bazel-testlogs/tools/bazel/rust/shared_serde_test/test.xml bazel-testlogs/tools/bazel/rust/shared_serde_test/test.log artifacts/validation/no-yang/shared-serde/
-          for target in crates/swss-common/swss_common_async_test tools/bazel/rust/testing_interface_test tools/bazel/rust/async_testing_interface_test tools/bazel/rust/locked_source_test/caller_test; do
+          cp bazel-testlogs/tools/bazel/own_rust/shared_serde_test/test.xml bazel-testlogs/tools/bazel/own_rust/shared_serde_test/test.log artifacts/validation/no-yang/shared-serde/
+          for target in tools/bazel/own_rust/swss_common_async_test tools/bazel/own_rust/testing_interface_test tools/bazel/own_rust/async_testing_interface_test; do
             mkdir -p "artifacts/validation/no-yang/rust-interfaces/$target"
             cp "bazel-testlogs/$target/test.xml" "bazel-testlogs/$target/test.log" "artifacts/validation/no-yang/rust-interfaces/$target/"
           done

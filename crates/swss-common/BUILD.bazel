@@ -1,7 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_rs//rs:rules_rust_bindgen.bzl", "rust_bindgen")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
-load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("//tools/bazel/rust:bindings.bzl", "bindings_directory", "c_api_header")
 
 c_api_header(
@@ -79,28 +78,11 @@ rust_library(
     ],
 )
 
-rust_test(
-    name = "swss_common_async_test",
-    crate = ":swss_common_async",
-    experimental_use_cc_common_link = 1,
-)
-
-rust_test(
-    name = "swss_common_test",
-    crate = ":swss_common",
-    experimental_use_cc_common_link = 1,
-)
-
 # rules_rs names the Cargo Git dependency after the package. This alias lets a
 # consuming root map that repository to Common's source-owned Bazel target.
 alias(
     name = "swss-common",
     actual = ":swss_common",
-    visibility = ["//visibility:public"],
-)
-
-exports_files(
-    ["locked_source.bzl"],
     visibility = ["//visibility:public"],
 )
 

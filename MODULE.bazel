@@ -158,15 +158,3 @@ use_repo(
 )
 
 bazel_dep(name = "patchelf", version = "0.18.0.bcr.1")
-
-# host-services Cargo.lock selects this Rust source while its default build.rs
-# binds to the installed Common C API. Reuse the owner-generated bindings below.
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-
-http_archive(
-    name = "swss_common_4b86a770_src",
-    build_file = "//tools/bazel/rust:swss_common_4b86a770.BUILD.bazel",
-    sha256 = "c815671515f45821c74abd024b40781035ba9460b07db90f8b55535b6c318fed",
-    strip_prefix = "sonic-swss-common-4b86a770d3ad8a091b2a59aa3b981f938f1298d3/crates/swss-common",
-    urls = ["https://github.com/sonic-net/sonic-swss-common/archive/4b86a770d3ad8a091b2a59aa3b981f938f1298d3.tar.gz"],
-)
