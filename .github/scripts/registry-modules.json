@@ -1,0 +1,12 @@
+{
+  "sonic-swss-common": {
+    "repository": "sonic-net/sonic-swss-common",
+    "branch": "master",
+    "workflow": ".github/workflows/bazel.yml",
+    "adapter": "swss-common",
+    "architectures": [
+      "amd64",
+      "arm64"
+    ]
+  }
+}
