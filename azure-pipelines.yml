@@ -32,17 +32,17 @@ resources:
     type: github
     name: sonic-net/sonic-sairedis
     endpoint: sonic-net
-    ref: refs/heads/master
+    ref: refs/heads/202611
   - repository: sonic-swss
     type: github
     name: sonic-net/sonic-swss
     endpoint: sonic-net
-    ref: refs/heads/master
+    ref: refs/heads/202611
   - repository: sonic_swss_common
     type: github
     name: sonic-net/sonic-swss-common
     endpoint: sonic-net
-    ref: refs/heads/master
+    ref: refs/heads/202611
 
 parameters:
   - name: debian_version
