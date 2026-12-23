@@ -27,7 +27,14 @@ LuaTable::~LuaTable()
 
 bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &values)
 {
-    if (m_lua.empty() || luaKeys.empty())
+    return getOnConnector(m_db.get(), getTableName(), getTableNameSeparator(), m_lua, m_luaArgv, luaKeys, values);
+}
+
+bool LuaTable::getOnConnector(DBConnector *db, const string &tableName, const string &separator,
+                              const string &lua, const vector<string> &luaArgv,
+                              const vector<string> &luaKeys, vector<FieldValueTuple> &values)
+{
+    if (lua.empty() || luaKeys.empty())
     {
         values.clear();
         return false;
@@ -36,7 +43,7 @@ bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &value
     // Assembly redis command args into a string vector
     vector<string> args;
     args.emplace_back("EVALSHA");
-    args.emplace_back(loadRedisScript(m_db.get(), m_lua));
+    args.emplace_back(loadRedisScript(db, lua));
     args.emplace_back(to_string(luaKeys.size()));
     for (const auto& k: luaKeys)
     {
@@ -46,10 +53,10 @@ bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &value
     // ARGV[1..4]: counter db, gearbox counter db, table name, separator
     args.emplace_back(to_string(COUNTERS_DB));
     args.emplace_back(to_string(GB_COUNTERS_DB));
-    args.emplace_back(getTableName());
-    args.emplace_back(getTableNameSeparator());
+    args.emplace_back(tableName);
+    args.emplace_back(separator);
     args.emplace_back("HGETALL");  // ARGV[5] get all fields
-    for (const auto& v: m_luaArgv) // ARGV[6...] extra user-defined
+    for (const auto& v: luaArgv) // ARGV[6...] extra user-defined
     {
         args.emplace_back(v);
     }
@@ -57,7 +64,7 @@ bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &value
     // Invoke redis command
     RedisCommand command;
     command.format(args);
-    RedisReply r(m_db.get(), command, REDIS_REPLY_ARRAY);
+    RedisReply r(db, command, REDIS_REPLY_ARRAY);
     redisReply *reply = r.getContext();
 
     if (!reply->elements)
@@ -77,7 +84,14 @@ bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &value
 
 bool LuaTable::hget(const vector<string> &luaKeys, const string &field, string &value)
 {
-    if (m_lua.empty() || luaKeys.empty() || field.empty())
+    return hgetOnConnector(m_db.get(), getTableName(), getTableNameSeparator(), m_lua, m_luaArgv, luaKeys, field, value);
+}
+
+bool LuaTable::hgetOnConnector(DBConnector *db, const string &tableName, const string &separator,
+                               const string &lua, const vector<string> &luaArgv,
+                               const vector<string> &luaKeys, const string &field, string &value)
+{
+    if (lua.empty() || luaKeys.empty() || field.empty())
     {
         value.clear();
         return false;
@@ -86,7 +100,7 @@ bool LuaTable::hget(const vector<string> &luaKeys, const string &field, string &
     // Assembly redis command args into a string vector
     vector<string> args;
     args.emplace_back("EVALSHA");
-    args.emplace_back(loadRedisScript(m_db.get(), m_lua));
+    args.emplace_back(loadRedisScript(db, lua));
     args.emplace_back(to_string(luaKeys.size()));
     for (const auto& k: luaKeys)
     {
@@ -96,11 +110,11 @@ bool LuaTable::hget(const vector<string> &luaKeys, const string &field, string &
     // ARGV[1..4]: counter db, gearbox counter db, table name, separator
     args.emplace_back(to_string(COUNTERS_DB));
     args.emplace_back(to_string(GB_COUNTERS_DB));
-    args.emplace_back(getTableName());
-    args.emplace_back(getTableNameSeparator());
+    args.emplace_back(tableName);
+    args.emplace_back(separator);
     args.emplace_back("HGET");  // ARGV[5] get one field
     args.emplace_back(field);    // ARGV[6] field name
-    for (const auto& v: m_luaArgv) // ARGV[7...] extra user-defined
+    for (const auto& v: luaArgv) // ARGV[7...] extra user-defined
     {
         args.emplace_back(v);
     }
@@ -108,7 +122,7 @@ bool LuaTable::hget(const vector<string> &luaKeys, const string &field, string &
     // Invoke redis command
     RedisCommand command;
     command.format(args);
-    RedisReply r(m_db.get(), command);
+    RedisReply r(db, command);
     redisReply *reply = r.getContext();
 
     if (reply->type == REDIS_REPLY_NIL)

@@ -15,6 +15,64 @@ using namespace swss;
 const std::string Counter::defaultLuaScript = "return nil";
 
 /*
+ * Run on the connectors owned by CounterTable. Building a Table or LuaTable per call
+ * opens and closes a new redis connection each time, which on TCP leaves a socket in
+ * TIME_WAIT per lookup and can exhaust the local port range.
+ */
+static string stripSpecialSym(const string &key)
+{
+    // Same as Table::stripSpecialSym(), to keep the results identical to Table::get()/hget().
+    size_t pos = key.find('@');
+    return (pos != string::npos) ? key.substr(0, pos) : key;
+}
+
+static bool counterGet(DBConnector *db, const string &key, vector<FieldValueTuple> &values)
+{
+    RedisCommand hgetall_key;
+    hgetall_key.format("HGETALL %s", key.c_str());
+    RedisReply r(db, hgetall_key, REDIS_REPLY_ARRAY);
+    redisReply *reply = r.getContext();
+    values.clear();
+
+    if (!reply->elements)
+        return false;
+
+    if (reply->elements & 1)
+        throw system_error(make_error_code(errc::address_not_available),
+                           "Unable to connect netlink socket");
+
+    for (unsigned int i = 0; i < reply->elements; i += 2)
+    {
+        values.emplace_back(stripSpecialSym(reply->element[i]->str),
+                            string(reply->element[i + 1]->str, reply->element[i + 1]->len));
+    }
+
+    return true;
+}
+
+static bool counterHget(DBConnector *db, const string &key, const string &field, string &value)
+{
+    RedisCommand hget_entry;
+    hget_entry.format("HGET %s %s", key.c_str(), field.c_str());
+    RedisReply r(db, hget_entry);
+    redisReply *reply = r.getContext();
+
+    if (reply->type == REDIS_REPLY_NIL)
+    {
+        value.clear();
+        return false;
+    }
+
+    if (reply->type != REDIS_REPLY_STRING)
+        throw system_error(make_error_code(errc::io_error),
+                "Got unexpected reply type");
+
+    value = stripSpecialSym(reply->str);
+
+    return true;
+}
+
+/*
  * Port counter type
  */
 unique_ptr<KeyCache<string>> PortCounter::keyCachePtr = nullptr;
@@ -192,18 +250,77 @@ void MacsecCounter::cachingKey(const CounterTable& t)
 
 CounterTable::CounterTable(const DBConnector *db, const string &tableName)
     : TableBase(tableName, SonicDBConfig::getSeparator(db))
-    , m_countersDB(db->newConnector(0))
 {
-    unique_ptr<DBConnector> ptr(new DBConnector(GB_COUNTERS_DB, *m_countersDB));
-    m_gbcountersDB = std::move(ptr);
+    connect(*db);
 }
 
 bool CounterTable::get(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    try
+    {
+        return getOnce(counter, name, values);
+    }
+    catch (const RedisError &e)
+    {
+        if (!reconnectFailed())
+        {
+            throw;
+        }
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnected", e.what());
+        return getOnce(counter, name, values);
+    }
+}
+
+bool CounterTable::hget(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    try
+    {
+        return hgetOnce(counter, name, field, value);
+    }
+    catch (const RedisError &e)
+    {
+        if (!reconnectFailed())
+        {
+            throw;
+        }
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnected", e.what());
+        return hgetOnce(counter, name, field, value);
+    }
+}
+
+void CounterTable::connect(const DBConnector &db)
+{
+    unique_ptr<DBConnector> counters(db.newConnector(0));
+    unique_ptr<DBConnector> gbcounters(new DBConnector(GB_COUNTERS_DB, *counters));
+    m_countersDB = std::move(counters);
+    m_gbcountersDB = std::move(gbcounters);
+}
+
+// hiredis cannot reuse a failed context; reopen only the failed one so a healthy connection keeps its slot.
+bool CounterTable::reconnectFailed()
+{
+    bool reconnected = false;
+    if (m_countersDB->getContext()->err)
+    {
+        m_countersDB.reset(m_countersDB->newConnector(0));
+        reconnected = true;
+    }
+    if (m_gbcountersDB->getContext()->err)
+    {
+        m_gbcountersDB.reset(new DBConnector(GB_COUNTERS_DB, *m_countersDB));
+        reconnected = true;
+    }
+    return reconnected;
+}
+
+bool CounterTable::getOnce(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
+{
     if (counter.usingLuaTable(*this, name))
     {
-        LuaTable luaTable(m_countersDB.get(), getTableName(), counter.getLuaScript());
-        return luaTable.get(counter.getLuaKeys(*this, name), values);
+        return LuaTable::getOnConnector(m_countersDB.get(), getTableName(), SonicDBConfig::getSeparator(m_countersDB.get()),
+                                        counter.getLuaScript(), {}, counter.getLuaKeys(*this, name), values);
     }
     else
     {
@@ -214,26 +331,18 @@ bool CounterTable::get(const Counter &counter, const std::string &name, std::vec
             return false;
         }
 
-        if (keyPair.first == GB_COUNTERS_DB)
-        {
-            Table table(m_gbcountersDB.get(), getTableName());
-            return table.get(keyPair.second, values);
-        }
-        else
-        {
-            Table table(m_countersDB.get(), getTableName());
-            return table.get(keyPair.second, values);
-        }
+        DBConnector *db = (keyPair.first == GB_COUNTERS_DB) ? m_gbcountersDB.get() : m_countersDB.get();
+        return counterGet(db, getTableName() + SonicDBConfig::getSeparator(db) + keyPair.second, values);
     }
 }
 
 
-bool CounterTable::hget(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
+bool CounterTable::hgetOnce(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
 {
     if (counter.usingLuaTable(*this, name))
     {
-        LuaTable luaTable(m_countersDB.get(), getTableName(), counter.getLuaScript());
-        return luaTable.hget(counter.getLuaKeys(*this, name), field, value);
+        return LuaTable::hgetOnConnector(m_countersDB.get(), getTableName(), SonicDBConfig::getSeparator(m_countersDB.get()),
+                                         counter.getLuaScript(), {}, counter.getLuaKeys(*this, name), field, value);
     }
     else
     {
@@ -244,15 +353,7 @@ bool CounterTable::hget(const Counter &counter, const std::string &name, const s
             return false;
         }
 
-        if (keyPair.first == GB_COUNTERS_DB)
-        {
-            Table table(getGbcountersDB().get(), getTableName());
-            return table.hget(keyPair.second, field, value);
-        }
-        else
-        {
-            Table table(m_countersDB.get(), getTableName());
-            return table.hget(keyPair.second, field, value);
-        }
+        DBConnector *db = (keyPair.first == GB_COUNTERS_DB) ? m_gbcountersDB.get() : m_countersDB.get();
+        return counterHget(db, getTableName() + SonicDBConfig::getSeparator(db) + keyPair.second, field, value);
     }
 }
