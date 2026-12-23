@@ -27,12 +27,12 @@ LuaTable::~LuaTable()
 
 bool LuaTable::get(const vector<string> &luaKeys, vector<FieldValueTuple> &values)
 {
-    return get(m_db.get(), *this, m_lua, m_luaArgv, luaKeys, values);
+    return getOnConnector(m_db.get(), getTableName(), getTableNameSeparator(), m_lua, m_luaArgv, luaKeys, values);
 }
 
-bool LuaTable::get(DBConnector *db, const TableBase &table, const string &lua,
-                   const vector<string> &luaArgv, const vector<string> &luaKeys,
-                   vector<FieldValueTuple> &values)
+bool LuaTable::getOnConnector(DBConnector *db, const string &tableName, const string &separator,
+                              const string &lua, const vector<string> &luaArgv,
+                              const vector<string> &luaKeys, vector<FieldValueTuple> &values)
 {
     if (lua.empty() || luaKeys.empty())
     {
@@ -53,8 +53,8 @@ bool LuaTable::get(DBConnector *db, const TableBase &table, const string &lua,
     // ARGV[1..4]: counter db, gearbox counter db, table name, separator
     args.emplace_back(to_string(COUNTERS_DB));
     args.emplace_back(to_string(GB_COUNTERS_DB));
-    args.emplace_back(table.getTableName());
-    args.emplace_back(table.getTableNameSeparator());
+    args.emplace_back(tableName);
+    args.emplace_back(separator);
     args.emplace_back("HGETALL");  // ARGV[5] get all fields
     for (const auto& v: luaArgv) // ARGV[6...] extra user-defined
     {
@@ -84,12 +84,12 @@ bool LuaTable::get(DBConnector *db, const TableBase &table, const string &lua,
 
 bool LuaTable::hget(const vector<string> &luaKeys, const string &field, string &value)
 {
-    return hget(m_db.get(), *this, m_lua, m_luaArgv, luaKeys, field, value);
+    return hgetOnConnector(m_db.get(), getTableName(), getTableNameSeparator(), m_lua, m_luaArgv, luaKeys, field, value);
 }
 
-bool LuaTable::hget(DBConnector *db, const TableBase &table, const string &lua,
-                    const vector<string> &luaArgv, const vector<string> &luaKeys,
-                    const string &field, string &value)
+bool LuaTable::hgetOnConnector(DBConnector *db, const string &tableName, const string &separator,
+                               const string &lua, const vector<string> &luaArgv,
+                               const vector<string> &luaKeys, const string &field, string &value)
 {
     if (lua.empty() || luaKeys.empty() || field.empty())
     {
@@ -110,8 +110,8 @@ bool LuaTable::hget(DBConnector *db, const TableBase &table, const string &lua,
     // ARGV[1..4]: counter db, gearbox counter db, table name, separator
     args.emplace_back(to_string(COUNTERS_DB));
     args.emplace_back(to_string(GB_COUNTERS_DB));
-    args.emplace_back(table.getTableName());
-    args.emplace_back(table.getTableNameSeparator());
+    args.emplace_back(tableName);
+    args.emplace_back(separator);
     args.emplace_back("HGET");  // ARGV[5] get one field
     args.emplace_back(field);    // ARGV[6] field name
     for (const auto& v: luaArgv) // ARGV[7...] extra user-defined

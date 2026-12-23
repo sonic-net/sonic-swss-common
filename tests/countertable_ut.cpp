@@ -2,6 +2,10 @@
 #include "common/schema.h"
 #include "common/countertable.h"
 #include "common/redisreply.h"
+#include <atomic>
+#include <fstream>
+#include <thread>
+#include <nlohmann/json.hpp>
 
 using namespace std;
 using namespace swss;
@@ -254,12 +258,6 @@ static void killConnection(DBConnector &admin, DBConnector *conn)
     EXPECT_EQ(r.getContext()->integer, 1);
 }
 
-static void killClients(DBConnector &admin, CounterTable &counterTable)
-{
-    killConnection(admin, counterTable.getCountersDB().get());
-    killConnection(admin, counterTable.getGbcountersDB().get());
-}
-
 TEST(Counter, recoversDroppedConnection)
 {
     initCounterDB();
@@ -277,32 +275,168 @@ TEST(Counter, recoversDroppedConnection)
     vector<FieldValueTuple> values;
     EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
 
-    killClients(admin, counterTable);
+    killConnection(admin, counterTable.getCountersDB().get());
     value.clear();
     EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0",
                                                   "SAI_PORT_STAT_IF_IN_ERRORS", value)));
     EXPECT_EQ(value, "1");
 
-    killClients(admin, counterTable);
+    killConnection(admin, counterTable.getCountersDB().get());
     EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", values)));
     EXPECT_EQ(values.size(), port_stats.size());
 
-    killClients(admin, counterTable);
+    killConnection(admin, counterTable.getGbcountersDB().get());
     value.clear();
     EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0",
                                                   "SAI_PORT_STAT_IF_IN_ERRORS", value)));
     EXPECT_EQ(value, "1");
 
     // UNION reads of a gearbox port run the Lua script on the replaced connector.
-    killClients(admin, counterTable);
+    killConnection(admin, counterTable.getCountersDB().get());
     value.clear();
     EXPECT_NO_THROW(EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0",
                                                   "SAI_PORT_STAT_IF_IN_ERRORS", value)));
     EXPECT_EQ(value, "3");
 
-    killClients(admin, counterTable);
+    killConnection(admin, counterTable.getCountersDB().get());
     EXPECT_NO_THROW(EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values)));
     EXPECT_EQ(values.size(), port_stats.size());
 
     deinitCounterDB();
+}
+
+static long long clientId(DBConnector *conn)
+{
+    RedisReply id(conn, "CLIENT ID", REDIS_REPLY_INTEGER);
+    return id.getContext()->integer;
+}
+
+TEST(Counter, reconnectsOnlyFailedConnection)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+    DBConnector admin("COUNTERS_DB", 0, true);
+
+    KeyCache<string> &cache = PortCounter::keyCacheInstance();
+    cache.enable(counterTable);
+    struct CacheGuard { KeyCache<string> &c; ~CacheGuard() { c.disable(); } } guard{cache};
+
+    string value;
+    auto gbId = clientId(counterTable.getGbcountersDB().get());
+    killConnection(admin, counterTable.getCountersDB().get());
+    EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+    EXPECT_EQ(gbId, clientId(counterTable.getGbcountersDB().get()));
+
+    auto countersId = clientId(counterTable.getCountersDB().get());
+    killConnection(admin, counterTable.getGbcountersDB().get());
+    EXPECT_TRUE(counterTable.hget(PortCounter(PortCounter::Mode::SYSTEMSIDE), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+    EXPECT_EQ(countersId, clientId(counterTable.getCountersDB().get()));
+
+    deinitCounterDB();
+}
+
+TEST(Counter, concurrentReadsShareTable)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+
+    // With the cache on, every read goes straight to the shared connectors.
+    KeyCache<string> &cache = PortCounter::keyCacheInstance();
+    cache.enable(counterTable);
+    struct CacheGuard { KeyCache<string> &c; ~CacheGuard() { c.disable(); } } guard{cache};
+
+    const int threads = 4, reads = 500;
+    std::atomic<int> ok{0};
+    vector<std::thread> workers;
+    for (int t = 0; t < threads; t++)
+    {
+        workers.emplace_back([&]() {
+            for (int i = 0; i < reads; i++)
+            {
+                try
+                {
+                    string value;
+                    vector<FieldValueTuple> values;
+                    if (counterTable.hget(PortCounter(PortCounter::Mode::ASIC), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value) &&
+                        value == "1" &&
+                        counterTable.get(PortCounter(PortCounter::Mode::ASIC), "Ethernet1", values) &&
+                        values.size() == port_stats.size())
+                    {
+                        ok++;
+                    }
+                }
+                catch (const std::exception &)
+                {
+                }
+            }
+        });
+    }
+    for (auto &w : workers)
+    {
+        w.join();
+    }
+    EXPECT_EQ(ok, threads * reads);
+
+    deinitCounterDB();
+}
+
+extern string existing_file;
+extern string global_existing_file;
+
+TEST(Counter, unionReadUsesCurrentSeparator)
+{
+    initCounterDB();
+
+    DBConnector db("COUNTERS_DB", 0, true);
+    CounterTable counterTable(&db);
+
+    // Reinitialize the DB config with "|" as the counters separator and move the counters to match.
+    nlohmann::json config;
+    std::ifstream(existing_file) >> config;
+    config["DATABASES"]["COUNTERS_DB"]["separator"] = "|";
+    config["DATABASES"]["GB_COUNTERS_DB"]["separator"] = "|";
+    const string pipeConfig = "/tmp/countertable_ut_pipe_separator.json";
+    std::ofstream(pipeConfig) << config.dump();
+
+    struct ConfigGuard {
+        ~ConfigGuard()
+        {
+            SonicDBConfig::reset();
+            SonicDBConfig::initialize(existing_file);
+            SonicDBConfig::initializeGlobalConfig(global_existing_file);
+        }
+    } configGuard;
+    SonicDBConfig::reset();
+    SonicDBConfig::initialize(pipeConfig);
+
+    auto moveKey = [](DBConnector &conn, const string &oid) {
+        RedisReply r(&conn, "RENAME " COUNTER_TABLE ":" + oid + " " COUNTER_TABLE "|" + oid, REDIS_REPLY_STATUS);
+    };
+    DBConnector asicDb("COUNTERS_DB", 0, true);
+    DBConnector gbDb("GB_COUNTERS_DB", 0, true);
+    moveKey(asicDb, "0x100000000001c");
+    moveKey(gbDb, "0x101010000000001");
+    moveKey(gbDb, "0x101010000000002");
+
+    string value;
+    EXPECT_TRUE(counterTable.hget(PortCounter(), "Ethernet0", "SAI_PORT_STAT_IF_IN_ERRORS", value));
+    EXPECT_EQ(value, "3");
+    vector<FieldValueTuple> values;
+    EXPECT_TRUE(counterTable.get(PortCounter(), "Ethernet0", values));
+    EXPECT_EQ(values.size(), port_stats.size());
+
+    deinitCounterDB();
+}
+
+TEST(Counter, luaTableMemberPointersResolve)
+{
+    // The connector-taking helpers must not overload get()/hget().
+    auto read = &LuaTable::get;
+    auto hread = &LuaTable::hget;
+    EXPECT_NE(read, nullptr);
+    EXPECT_NE(hread, nullptr);
 }

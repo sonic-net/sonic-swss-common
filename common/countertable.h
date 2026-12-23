@@ -1,6 +1,7 @@
 #pragma once
 
 #include <assert.h>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "table.h"
@@ -28,7 +29,10 @@ private:
     bool getOnce(const Counter &counter, const std::string &key, std::vector<FieldValueTuple> &values);
     bool hgetOnce(const Counter &counter, const std::string &key, const std::string &field, std::string &value);
     void connect(const DBConnector &db);
+    bool reconnectFailed();
 
+    // get()/hget() share these connectors, and a hiredis context is not thread-safe.
+    std::mutex m_mutex;
     std::unique_ptr<DBConnector> m_countersDB;
     std::unique_ptr<DBConnector> m_gbcountersDB;
 };

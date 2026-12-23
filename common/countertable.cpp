@@ -256,33 +256,40 @@ CounterTable::CounterTable(const DBConnector *db, const string &tableName)
 
 bool CounterTable::get(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     try
     {
         return getOnce(counter, name, values);
     }
     catch (const RedisError &e)
     {
-        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnecting", e.what());
-        connect(*m_countersDB);
+        if (!reconnectFailed())
+        {
+            throw;
+        }
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnected", e.what());
         return getOnce(counter, name, values);
     }
 }
 
 bool CounterTable::hget(const Counter &counter, const std::string &name, const std::string &field, std::string &value)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     try
     {
         return hgetOnce(counter, name, field, value);
     }
     catch (const RedisError &e)
     {
-        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnecting", e.what());
-        connect(*m_countersDB);
+        if (!reconnectFailed())
+        {
+            throw;
+        }
+        SWSS_LOG_NOTICE("CounterTable redis connection failed (%s), reconnected", e.what());
         return hgetOnce(counter, name, field, value);
     }
 }
 
-// Also used after a transport error: hiredis cannot reuse a failed context.
 void CounterTable::connect(const DBConnector &db)
 {
     unique_ptr<DBConnector> counters(db.newConnector(0));
@@ -291,12 +298,29 @@ void CounterTable::connect(const DBConnector &db)
     m_gbcountersDB = std::move(gbcounters);
 }
 
+// hiredis cannot reuse a failed context; reopen only the failed one so a healthy connection keeps its slot.
+bool CounterTable::reconnectFailed()
+{
+    bool reconnected = false;
+    if (m_countersDB->getContext()->err)
+    {
+        m_countersDB.reset(m_countersDB->newConnector(0));
+        reconnected = true;
+    }
+    if (m_gbcountersDB->getContext()->err)
+    {
+        m_gbcountersDB.reset(new DBConnector(GB_COUNTERS_DB, *m_countersDB));
+        reconnected = true;
+    }
+    return reconnected;
+}
+
 bool CounterTable::getOnce(const Counter &counter, const std::string &name, std::vector<FieldValueTuple> &values)
 {
     if (counter.usingLuaTable(*this, name))
     {
-        return LuaTable::get(m_countersDB.get(), *this, counter.getLuaScript(), {},
-                             counter.getLuaKeys(*this, name), values);
+        return LuaTable::getOnConnector(m_countersDB.get(), getTableName(), SonicDBConfig::getSeparator(m_countersDB.get()),
+                                        counter.getLuaScript(), {}, counter.getLuaKeys(*this, name), values);
     }
     else
     {
@@ -317,8 +341,8 @@ bool CounterTable::hgetOnce(const Counter &counter, const std::string &name, con
 {
     if (counter.usingLuaTable(*this, name))
     {
-        return LuaTable::hget(m_countersDB.get(), *this, counter.getLuaScript(), {},
-                              counter.getLuaKeys(*this, name), field, value);
+        return LuaTable::hgetOnConnector(m_countersDB.get(), getTableName(), SonicDBConfig::getSeparator(m_countersDB.get()),
+                                         counter.getLuaScript(), {}, counter.getLuaKeys(*this, name), field, value);
     }
     else
     {
