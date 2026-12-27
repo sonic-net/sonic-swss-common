@@ -214,7 +214,7 @@ int swssloglevel(int argc, char** argv)
         for (const auto& key : components)
         {
             std::string refresh;
-            if (stateHget(key, "require_manual_refresh", refresh) && refresh == "true")
+            if (stateHget(key, DAEMON_REQUIRE_MANUAL_REFRESH, refresh) && refresh == "true")
             {
                 std::cout << key << " applies the change once it receives SIGHUP" << std::endl;
             }

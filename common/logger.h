@@ -27,6 +27,7 @@ namespace swss {
 
 static constexpr const char * const DAEMON_LOGLEVEL = "LOGLEVEL";
 static constexpr const char * const DAEMON_LOGOUTPUT = "LOGOUTPUT";
+static constexpr const char * const DAEMON_REQUIRE_MANUAL_REFRESH = "require_manual_refresh";
 
 void err_exit(const char *fn, int ln, int e, const char *fmt, ...)
 #ifdef __GNUC__

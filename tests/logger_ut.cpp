@@ -206,6 +206,12 @@ TEST(LOGGER, AbsentRowIsDefault)
     EXPECT_TRUE(waitNotified(key, "DEBUG", "SYSLOG"));
     waitStateLoglevel(key, "DEBUG", "SYSLOG");
 
+    table.hset(key, DAEMON_LOGOUTPUT, "STDERR");
+    EXPECT_TRUE(waitNotified(key, "DEBUG", "STDERR"));
+    table.hdel(key, DAEMON_LOGLEVEL);
+    EXPECT_TRUE(waitNotified(key, "INFO", "STDERR"));
+    waitStateLoglevel(key, "INFO", "STDERR");
+
     table.del(key);
     EXPECT_TRUE(waitNotified(key, "INFO", "SYSLOG"));
     waitStateLoglevel(key, "INFO", "SYSLOG");

@@ -122,7 +122,7 @@ TEST(LOGLEVEL, RemoveSetting)
     configTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" } });
 
     // configured1 reloads its level only on SIGHUP, so -r says so.
-    stateTable.set("configured1", { { DAEMON_LOGLEVEL, "DEBUG" }, { "require_manual_refresh", "true" } });
+    stateTable.set("configured1", { { DAEMON_LOGLEVEL, "DEBUG" }, { DAEMON_REQUIRE_MANUAL_REFRESH, "true" } });
     char* argvOne[] = {"loglevel", "-r", "-c", "configured1"};
     EXPECT_NE(runLoglevel(argvOne).find("configured1 applies the change once it receives SIGHUP"),
               std::string::npos);
@@ -132,7 +132,7 @@ TEST(LOGLEVEL, RemoveSetting)
 
     // A component without a row has nothing to delete, but one that refreshes
     // only on SIGHUP may still hold the level of a row removed by other means.
-    stateTable.hset("registered1", "require_manual_refresh", "true");
+    stateTable.hset("registered1", DAEMON_REQUIRE_MANUAL_REFRESH, "true");
     char* argvRegistered[] = {"loglevel", "-r", "-c", "registered1"};
     EXPECT_EQ(runLoglevel(argvRegistered), "registered1 applies the change once it receives SIGHUP\n");
     EXPECT_FALSE(configRowExists(db, "registered1"));
@@ -145,8 +145,8 @@ TEST(LOGLEVEL, RemoveSetting)
     // -r -a and -s -r -a each give the SIGHUP hint for every component of
     // their kind, with or without a row, as -r -c does.
     configTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" } });
-    stateTable.set("configured2", { { DAEMON_LOGLEVEL, "INFO" }, { "require_manual_refresh", "true" } });
-    stateTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" }, { "require_manual_refresh", "true" } });
+    stateTable.set("configured2", { { DAEMON_LOGLEVEL, "INFO" }, { DAEMON_REQUIRE_MANUAL_REFRESH, "true" } });
+    stateTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" }, { DAEMON_REQUIRE_MANUAL_REFRESH, "true" } });
     const std::string hint2 = "configured2 applies the change once it receives SIGHUP\n";
     const std::string hintRegistered = "registered1 applies the change once it receives SIGHUP\n";
     const std::string hint3 = "SAI_API_configured3 applies the change once it receives SIGHUP\n";
@@ -230,7 +230,7 @@ TEST(LOGLEVEL, SetReportsManualRefresh)
 
     DBConnector stateDb("STATE_DB", 0);
     swss::Table stateTable(&stateDb, STATE_LOGGER_TABLE_NAME);
-    stateTable.set("refreshed1", { { DAEMON_LOGLEVEL, "NOTICE" }, { "require_manual_refresh", "true" } });
+    stateTable.set("refreshed1", { { DAEMON_LOGLEVEL, "NOTICE" }, { DAEMON_REQUIRE_MANUAL_REFRESH, "true" } });
     stateTable.set("plain1", { { DAEMON_LOGLEVEL, "NOTICE" } });
     const std::string hint = "refreshed1 applies the change once it receives SIGHUP";
 
@@ -363,7 +363,7 @@ TEST(LOGLEVEL, SetAllIncludesRegistered)
 
     DBConnector stateDb("STATE_DB", 0);
     swss::Table stateTable(&stateDb, STATE_LOGGER_TABLE_NAME);
-    stateTable.set("registered1", { { DAEMON_LOGLEVEL, "NOTICE" }, { "require_manual_refresh", "true" } });
+    stateTable.set("registered1", { { DAEMON_LOGLEVEL, "NOTICE" }, { DAEMON_REQUIRE_MANUAL_REFRESH, "true" } });
 
     // Re-executed, as in ResetAndRemoveRejected.
     testing::FLAGS_gtest_death_test_style = "threadsafe";
