@@ -84,12 +84,19 @@ public:
 
     // Registers a component; this applies to every linkToDb* variant. An
     // absent CONFIG_DB LOGGER field is read as the component's default and is
-    // never written back. The LOGLEVEL and LOGOUTPUT last handed to a
-    // registered component's notify callbacks are published to STATE_DB
-    // STATE_LOGGER_TABLE_NAME. If STATE_DB is unreachable then, the component
-    // is published on its next setting change, or when it registers again.
-    // authenticate applies only to that STATE_DB publish: registration and
-    // the setting thread only read CONFIG_DB.
+    // never written back. The component's effective LOGLEVEL and LOGOUTPUT
+    // are published to STATE_DB STATE_LOGGER_TABLE_NAME: for the built-in
+    // callbacks, the value they apply (NOTICE or SYSLOG for one they reject);
+    // for a custom callback, the value handed to it. If STATE_DB is
+    // unreachable then, the component is published on its next setting change,
+    // or when it registers again.
+    // The built-in callbacks set one level and one output for the whole
+    // process: the value applied last wins, whichever component it was for,
+    // and the rows of the others are not updated.
+    // The callbacks run under the setting lock, so they must not register a
+    // component.
+    // authenticate applies only to the STATE_DB publish: registration and the
+    // setting thread only read CONFIG_DB.
     static void linkToDbWithOutput(
             const std::string& dbName,
             const PriorityChangeNotify& prioNotify,
@@ -159,26 +166,31 @@ private:
 
     static void swssPrioNotify(const std::string& component, const std::string& prioStr);
 
+    struct Observer
+    {
+        PriorityChangeNotify prioNotify;
+        OutputChangeNotify outputNotify;
+        std::string defPrio;
+        std::string defOutput;
+        bool authenticate;
+    };
+
     void settingThread();
     void applySetting(const std::string& key, const std::string& prio, const std::string& output);
-    static void publishSetting(const std::string& key, const std::string& prio, const std::string& output);
+    static void publishSetting(const Observer& observer, const std::string& key, const std::string& prio, const std::string& output);
     void terminateSettingThread();
     void restartSettingThread();
 
-    typedef ConcurrentMap<std::string, std::pair<PriorityChangeNotify, OutputChangeNotify>> LogSettingChangeObservers;
+    typedef ConcurrentMap<std::string, Observer> LogSettingChangeObservers;
 
     LogSettingChangeObservers m_settingChangeObservers;
     ConcurrentMap<std::string, std::string> m_currentPrios;
     std::atomic<Priority> m_minPrio = { SWSS_NOTICE };
     ConcurrentMap<std::string, std::string> m_currentOutputs;
-    ConcurrentMap<std::string, std::string> m_defaultPrios;
-    ConcurrentMap<std::string, std::string> m_defaultOutputs;
     std::atomic<Output> m_output = { SWSS_SYSLOG };
     std::unique_ptr<std::thread> m_settingThread;
     std::mutex m_mutex;
     std::unique_ptr<SelectableEvent> m_stopEvent;
-    // Each component's authenticate argument, used for its STATE_DB publish.
-    ConcurrentMap<std::string, bool> m_authenticate;
     // Serializes applying a setting (m_current*, the notify callbacks) with
     // publishing it, and guards m_publishDenied.
     std::mutex m_settingMutex;

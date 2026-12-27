@@ -28,7 +28,7 @@ using namespace swss;
               << "\t -c\tcomponent name in DB for which the setting is applied" << std::endl
               << "\t -a\tapply the setting to all components" << std::endl
               << "\t -s\tapply loglevel for SAI api component (equivalent to adding prefix \"SAI_API_\" to component)" << std::endl
-              << "\t -p\tprint components registered or configured in DB for which setting can be applied" << std::endl
+              << "\t -p\tprint components registered or configured in DB, each with its configured loglevel, or the published one if none is configured" << std::endl
               << "\t -d\tset every configured component to the default loglevel, keeping its row" << std::endl
               << "\t -r\tdelete the configured row of a component (provided with -c or -a), returning it to its own default" << std::endl<< std::endl
               << "Examples:" << std::endl
@@ -95,7 +95,7 @@ void setAllLoglevel(swss::Table& logger_tbl, std::vector<std::string> components
 int swssloglevel(int argc, char** argv)
 {
     int opt;
-    bool applyToAll = false, print = false, default_loglevel_opt = false, removeSetting = false;
+    bool applyToAll = false, print = false, default_loglevel_opt = false, removeSetting = false, levelGiven = false;
     std::string prefix = "", component, loglevel;
     auto exitWithUsage = std::bind(usage, argv[0], std::placeholders::_1, std::placeholders::_2);
 
@@ -108,6 +108,7 @@ int swssloglevel(int argc, char** argv)
                 break;
             case 'l':
                 loglevel = optarg;
+                levelGiven = true;
                 break;
             case 's':
                 prefix = "SAI_API_";
@@ -153,6 +154,15 @@ int swssloglevel(int argc, char** argv)
         }
     }
 
+    if (default_loglevel_opt && removeSetting)
+    {
+        exitWithUsage(EXIT_FAILURE, "-d and -r cannot be used together");
+    }
+    if (removeSetting && (levelGiven || (applyToAll == (component != ""))))
+    {
+        exitWithUsage(EXIT_FAILURE, "-r takes either -c or -a, and no -l");
+    }
+
     DBConnector config_db("CONFIG_DB", 0, false, "", !print);
     swss::Table logger_tbl(&config_db, CFG_LOGGER_TABLE_NAME);
     std::vector<std::string> configured;
@@ -173,7 +183,7 @@ int swssloglevel(int argc, char** argv)
     }
     catch (const std::exception& e)
     {
-        std::cerr << "STATE_DB unavailable, listing configured components only: " << e.what() << std::endl;
+        std::cerr << "STATE_DB unavailable, using configured components only: " << e.what() << std::endl;
         state_logger_tbl.reset();
     }
     std::sort(keys.begin(), keys.end());
@@ -240,11 +250,6 @@ int swssloglevel(int argc, char** argv)
         return (EXIT_SUCCESS);
     }
 
-    if (default_loglevel_opt && removeSetting)
-    {
-        exitWithUsage(EXIT_FAILURE, "-d and -r cannot be used together");
-    }
-
     if(default_loglevel_opt)
     {
         // Only configured rows are set to NOTICE (SAI_LOG_LEVEL_NOTICE for SAI
@@ -262,15 +267,10 @@ int swssloglevel(int argc, char** argv)
         // The whole row is deleted, so the setting thread applies the
         // component's own default; deleting only LOGLEVEL would leave a row
         // behind that -p keeps listing.
-        if (loglevel != "" || (applyToAll == (component != "")))
-        {
-            exitWithUsage(EXIT_FAILURE, "-r takes either -c or -a, and no -l");
-        }
-
         std::vector<std::string> targets;
         if (applyToAll)
         {
-            targets = prefix == "SAI_API_" ? get_sai_keys(configured) : get_no_sai_keys(configured);
+            targets = prefix == "SAI_API_" ? get_sai_keys(keys) : get_no_sai_keys(keys);
         }
         else
         {
@@ -282,17 +282,14 @@ int swssloglevel(int argc, char** argv)
             targets.push_back(component);
         }
 
-        std::vector<std::string> removed;
         for (const auto& key : targets)
         {
-            if (std::find(configured.begin(), configured.end(), key) == configured.end())
-            {
-                continue;
-            }
             logger_tbl.del(key);
-            removed.push_back(key);
         }
-        printRefreshHints(removed);
+        // A target without a row may still need SIGHUP: a component that
+        // refreshes only on SIGHUP keeps its old level after its row is
+        // removed by other means, such as config replace.
+        printRefreshHints(targets);
         return EXIT_SUCCESS;
     }
 
@@ -313,6 +310,10 @@ int swssloglevel(int argc, char** argv)
     }
 
     component = prefix + component;
+    if (prefix == "" && filterOutSaiKeys(component))
+    {
+        exitWithUsage(EXIT_FAILURE, "Invalid SAI loglevel value: a SAI_API_ component needs -s and a SAI level");
+    }
     if (std::find(std::begin(keys), std::end(keys), component) == keys.end())
     {
         exitWithUsage(EXIT_FAILURE, "Component not present in DB");

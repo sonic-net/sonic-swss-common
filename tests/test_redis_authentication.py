@@ -259,6 +259,8 @@ def test_swssloglevel_with_bad_writer_secret(protected_config_db, swssloglevel):
         (["-s", "-c", "SWITCH", "-l", "invalid"], "Invalid SAI loglevel value"),
         (["-a", "-c", "loglevel-test", "-l", "DEBUG"], "Invalid options provided with -a"),
         (["-p", "-d"], "-p option does not accept other options"),
+        (["-d", "-r", "-a"], "-d and -r cannot be used together"),
+        (["-r", "-c", "loglevel-test", "-l", ""], "-r takes either -c or -a, and no -l"),
     ):
         result = swssloglevel(*args)
         assert result.returncode == 1

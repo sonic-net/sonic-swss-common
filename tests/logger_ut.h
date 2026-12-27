@@ -9,9 +9,10 @@ void prioNotify(const  std::string &component, const  std::string &prioStr);
 
 void checkLoglevel(swss::DBConnector& db, const std::string& key, const  std::string& loglevel);
 
-// Writes a database config whose STATE_DB is unreachable to a new temporary
-// file and returns its path, or "" on failure. The caller removes it.
-std::string writeDeadStateDbConfig();
+bool configRowExists(swss::DBConnector& db, const std::string& key);
+
+// CONFIG_DB on the test redis, STATE_DB on a socket nothing listens on.
+extern const char* const STATE_DB_DOWN_CONFIG;
 
 
 #endif /* __LOGGER_UT_H__ */

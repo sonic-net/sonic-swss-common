@@ -127,15 +127,8 @@ void Logger::linkToDbWithOutput(
 {
     auto& logger = getInstance();
 
-    // The defaults are in place before the observer, so a setting thread
-    // that is already running never sees the component without them.
-    logger.m_defaultPrios.set(dbName, defPrio);
-    logger.m_defaultOutputs.set(dbName, defOutput);
-
-    logger.m_authenticate.set(dbName, authenticate);
-
-    // Initialize internal DB with observer
-    logger.m_settingChangeObservers.insert(std::make_pair(dbName, std::make_pair(prioNotify, outputNotify)));
+    const Observer observer = { prioNotify, outputNotify, defPrio, defOutput, authenticate };
+    logger.m_settingChangeObservers.set(dbName, observer);
 
     // Registration only reads CONFIG_DB, which the default account may do.
     DBConnector db("CONFIG_DB", 0);
@@ -163,19 +156,46 @@ void Logger::linkToDbWithOutput(
     prioNotify(dbName, prio);
     outputNotify(dbName, output);
 
-    publishSetting(dbName, prio, output);
+    publishSetting(observer, dbName, prio, output);
 }
 
-void Logger::publishSetting(const std::string& key, const std::string& prio, const std::string& output)
+namespace {
+
+typedef void (*NotifyFunction)(const std::string&, const std::string&);
+
+template <typename Notify>
+bool isNotify(const Notify& notify, NotifyFunction function)
+{
+    const NotifyFunction* target = notify.template target<NotifyFunction>();
+    return target != nullptr && *target == function;
+}
+
+}
+
+void Logger::publishSetting(const Observer& observer, const std::string& key, const std::string& prio, const std::string& output)
 {
     // The caller holds m_settingMutex.
-    auto& logger = getInstance();
-    const bool authenticate = logger.m_authenticate.get(key);
+    bool& denied = getInstance().m_publishDenied[observer.authenticate];
 
     // An account Redis denied once is denied every publish, so stop trying.
-    if (logger.m_publishDenied[authenticate])
+    if (denied)
     {
         return;
+    }
+
+    // Publish what the built-in callbacks apply. A custom callback's result
+    // is not visible here.
+    std::string effectivePrio = prio;
+    if (isNotify(observer.prioNotify, &Logger::swssPrioNotify)
+            && priorityStringMap.find(prio) == priorityStringMap.end())
+    {
+        effectivePrio = priorityToString(SWSS_NOTICE);
+    }
+    std::string effectiveOutput = output;
+    if (isNotify(observer.outputNotify, &Logger::swssOutputNotify)
+            && outputStringMap.find(output) == outputStringMap.end())
+    {
+        effectiveOutput = outputToString(SWSS_SYSLOG);
     }
 
     // Best-effort: logging keeps working without STATE_DB. Publishes are
@@ -183,25 +203,17 @@ void Logger::publishSetting(const std::string& key, const std::string& prio, con
     // restart to break, and each authenticates as its own component asked.
     try
     {
-        // The legacy constructor when not authenticating, as for CONFIG_DB:
-        // test doubles of DBConnector may implement only that one.
-        auto db = authenticate
-            ? std::make_unique<DBConnector>("STATE_DB", 0, false, "", true)
-            : std::make_unique<DBConnector>("STATE_DB", 0);
-        const std::string stateKey = std::string(STATE_LOGGER_TABLE_NAME)
-            + SonicDBConfig::getSeparator(db.get()) + key;
-        db->hset(stateKey, DAEMON_LOGLEVEL, prio);
-        db->hset(stateKey, DAEMON_LOGOUTPUT, output);
+        DBConnector stateDb("STATE_DB", 0, false, "", observer.authenticate);
+        swss::Table(&stateDb, STATE_LOGGER_TABLE_NAME).set(key, {
+            { DAEMON_LOGLEVEL, effectivePrio },
+            { DAEMON_LOGOUTPUT, effectiveOutput } });
     }
     catch (const std::exception& e)
     {
-        // RedisReply reports a NOPERM reply as a system_error carrying the
-        // Redis error text.
         const auto* error = dynamic_cast<const std::system_error*>(&e);
-        if (error && (error->code() == std::errc::permission_denied
-                      || std::string(error->what()).find("NOPERM") != std::string::npos))
+        if (error && error->code() == std::errc::permission_denied)
         {
-            logger.m_publishDenied[authenticate] = true;
+            denied = true;
             SWSS_LOG_WARN("Redis denied permission to publish log settings to STATE_DB. Using local settings.");
             return;
         }
@@ -264,7 +276,7 @@ void Logger::settingThread()
         const std::string& key = observer.first;
         if (present.find(key) == present.end())
         {
-            applySetting(key, m_defaultPrios.get(key), m_defaultOutputs.get(key));
+            applySetting(key, observer.second.defPrio, observer.second.defOutput);
         }
     }
 
@@ -310,8 +322,9 @@ void Logger::settingThread()
         }
 
         // A field the row lacks, or a deleted row, means the default.
-        std::string prio = m_defaultPrios.get(key);
-        std::string output = m_defaultOutputs.get(key);
+        const Observer observer = m_settingChangeObservers.get(key);
+        std::string prio = observer.defPrio;
+        std::string output = observer.defOutput;
 
         if (op == SET_COMMAND)
         {
@@ -339,25 +352,26 @@ void Logger::settingThread()
 void Logger::applySetting(const std::string& key, const std::string& prio, const std::string& output)
 {
     std::lock_guard<std::mutex> lock(m_settingMutex);
+    const Observer observer = m_settingChangeObservers.get(key);
     bool changed = false;
 
     if (prio != m_currentPrios.get(key))
     {
         m_currentPrios.set(key, prio);
-        m_settingChangeObservers.get(key).first(key, prio);
+        observer.prioNotify(key, prio);
         changed = true;
     }
 
     if (output != m_currentOutputs.get(key))
     {
         m_currentOutputs.set(key, output);
-        m_settingChangeObservers.get(key).second(key, output);
+        observer.outputNotify(key, output);
         changed = true;
     }
 
     if (changed)
     {
-        publishSetting(key, prio, output);
+        publishSetting(observer, key, prio, output);
     }
 }
 

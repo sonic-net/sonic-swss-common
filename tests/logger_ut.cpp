@@ -7,7 +7,8 @@
 #include "logger_ut.h"
 #include "gtest/gtest.h"
 #include <unistd.h>
-#include <fcntl.h>
+#include <stdexcept>
+#include <type_traits>
 #include <map>
 #include <vector>
 #include <mutex>
@@ -80,38 +81,11 @@ void waitStateLoglevel(const string& key, const string& loglevel, const string& 
     checkStateLoglevel(key, loglevel, output);
 }
 
+const char* const STATE_DB_DOWN_CONFIG = "./tests/redis_multi_db_ut_config/database_config_state_db_down.json";
+
 bool configRowExists(DBConnector& db, const string& key)
 {
     return db.exists(string(CFG_LOGGER_TABLE_NAME) + "|" + key);
-}
-
-string writeDeadStateDbConfig()
-{
-    char path[] = "/tmp/swss_ut_state_db_down_XXXXXX";
-    int fd = mkstemp(path);
-    if (fd < 0)
-    {
-        return "";
-    }
-    const string config = R"({
-    "INSTANCES": {
-        "redis": { "hostname": "127.0.0.1", "port": 6379, "unix_socket_path": "/var/run/redis/redis.sock" },
-        "dead": { "hostname": "127.0.0.1", "port": 1, "unix_socket_path": "/nonexistent/redis.sock" }
-    },
-    "DATABASES": {
-        "CONFIG_DB": { "id": 4, "separator": "|", "instance": "redis" },
-        "STATE_DB": { "id": 6, "separator": "|", "instance": "dead" }
-    },
-    "VERSION": "1.0"
-})";
-    bool written = write(fd, config.data(), config.size()) == static_cast<ssize_t>(config.size());
-    close(fd);
-    if (!written)
-    {
-        unlink(path);
-        return "";
-    }
-    return path;
 }
 
 TEST(LOGGER, loglevel)
@@ -172,20 +146,21 @@ TEST(LOGGER, CustomLogObserver)
     checkLoglevel(db, key1, "DEBUG");
 }
 
-static std::map<string, string> g_notifiedPrios;
-static std::map<string, string> g_notifiedOutputs;
+// Every value each component's callbacks were handed, oldest first.
+static std::map<string, std::vector<string>> g_notifiedPrios;
+static std::map<string, std::vector<string>> g_notifiedOutputs;
 static std::mutex g_notifiedMutex;
 
 static void recordPrio(const string& component, const string& prio)
 {
     std::lock_guard<std::mutex> lock(g_notifiedMutex);
-    g_notifiedPrios[component] = prio;
+    g_notifiedPrios[component].push_back(prio);
 }
 
 static void recordOutput(const string& component, const string& output)
 {
     std::lock_guard<std::mutex> lock(g_notifiedMutex);
-    g_notifiedOutputs[component] = output;
+    g_notifiedOutputs[component].push_back(output);
 }
 
 static bool waitNotified(const string& component, const string& prio, const string& output)
@@ -194,7 +169,9 @@ static bool waitNotified(const string& component, const string& prio, const stri
     {
         {
             std::lock_guard<std::mutex> lock(g_notifiedMutex);
-            if (g_notifiedPrios[component] == prio && g_notifiedOutputs[component] == output)
+            const auto& prios = g_notifiedPrios[component];
+            const auto& outputs = g_notifiedOutputs[component];
+            if (!prios.empty() && prios.back() == prio && !outputs.empty() && outputs.back() == output)
             {
                 return true;
             }
@@ -233,6 +210,25 @@ TEST(LOGGER, AbsentRowIsDefault)
     EXPECT_TRUE(waitNotified(key, "INFO", "SYSLOG"));
     waitStateLoglevel(key, "INFO", "SYSLOG");
     EXPECT_FALSE(configRowExists(db, key));
+}
+
+// Registering a component again replaces its callbacks and defaults.
+TEST(LOGGER, RegisteringAgainReplacesObserver)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+
+    const string key = "registered_again_component";
+    auto ignore = [](const string&, const string&) {};
+    Logger::linkToDbWithOutput(key, ignore, "INFO", ignore, "SYSLOG");
+    Logger::linkToDbWithOutput(key, recordPrio, "ERROR", recordOutput, "STDERR");
+    Logger::restartLogger();
+
+    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
+    table.set(key, { { DAEMON_LOGLEVEL, "DEBUG" }, { DAEMON_LOGOUTPUT, "STDOUT" } });
+    ASSERT_TRUE(waitNotified(key, "DEBUG", "STDOUT"));
+    table.del(key);
+    EXPECT_TRUE(waitNotified(key, "ERROR", "STDERR"));
 }
 
 // A row configured before registration applies at registration and is left
@@ -294,48 +290,6 @@ TEST(LOGGER, PublishLeavesNoConnectionOpen)
     }
 }
 
-// Registration sets the component's defaults before it adds the observer, so
-// a running setting thread never finds the observer without its defaults.
-// Each default's lock is held in turn, so each set() is pinned before the
-// observer insert.
-TEST(LOGGER, DefaultsSetBeforeObserver)
-{
-    clearConfigDB();
-    auto& logger = Logger::getInstance();
-
-    const std::vector<std::pair<string, std::mutex*>> cases = {
-        { "defaults_first_prio_component", &logger.m_defaultPrios.m_mutex },
-        { "defaults_first_output_component", &logger.m_defaultOutputs.m_mutex },
-    };
-    for (const auto& c : cases)
-    {
-        SCOPED_TRACE(c.first);
-        const string& key = c.first;
-
-        std::unique_lock<std::mutex> lock(*c.second);
-        auto registered = std::async(std::launch::async, [&key]() {
-            Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
-        });
-        bool waited = registered.wait_for(std::chrono::milliseconds(500)) == std::future_status::timeout;
-        bool observed = logger.m_settingChangeObservers.contains(key);
-        lock.unlock();
-
-        EXPECT_TRUE(waited) << "registration did not wait for the defaults lock";
-        EXPECT_FALSE(observed) << "observer added before the component's defaults";
-        ASSERT_EQ(registered.wait_for(std::chrono::seconds(10)), std::future_status::ready);
-        registered.get();
-        EXPECT_TRUE(waitNotified(key, "INFO", "SYSLOG"));
-    }
-}
-
-static std::map<string, std::vector<string>> g_prioHistory;
-
-static void recordPrioHistory(const string& component, const string& prio)
-{
-    std::lock_guard<std::mutex> lock(g_notifiedMutex);
-    g_prioHistory[component].push_back(prio);
-}
-
 // The setting thread's start-up pass reverts only components whose row is
 // gone; a component with a configured row keeps its level throughout.
 TEST(LOGGER, ReconcileKeepsConfiguredRow)
@@ -345,8 +299,13 @@ TEST(LOGGER, ReconcileKeepsConfiguredRow)
 
     const string key = "reconcile_kept_component";
     const string sentinel = "reconcile_sentinel_component";
+    {
+        // An earlier run of this test leaves history behind.
+        std::lock_guard<std::mutex> lock(g_notifiedMutex);
+        g_notifiedPrios[key].clear();
+    }
     setLoglevel(db, key, "ERROR");
-    Logger::linkToDbWithOutput(key, recordPrioHistory, "INFO", recordOutput, "SYSLOG");
+    Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
     Logger::linkToDbWithOutput(sentinel, recordPrio, "INFO", recordOutput, "SYSLOG");
     Logger::restartLogger();
 
@@ -359,7 +318,7 @@ TEST(LOGGER, ReconcileKeepsConfiguredRow)
     // so ERROR can be notified twice; the default never is.
     {
         std::lock_guard<std::mutex> lock(g_notifiedMutex);
-        const auto& history = g_prioHistory[key];
+        const auto& history = g_notifiedPrios[key];
         EXPECT_FALSE(history.empty());
         for (const auto& prio : history)
         {
@@ -370,35 +329,45 @@ TEST(LOGGER, ReconcileKeepsConfiguredRow)
 }
 
 // A LOGGER event that leaves the component's setting as it is notifies no
-// observer.
+// observer and publishes nothing.
 TEST(LOGGER, UnchangedSettingNotNotified)
 {
     DBConnector db("CONFIG_DB", 0);
+    DBConnector stateDb("STATE_DB", 0);
     clearConfigDB();
 
     const string key = "unchanged_component";
     const string sentinel = "unchanged_sentinel_component";
-    Logger::linkToDbWithOutput(key, recordPrioHistory, "INFO", recordOutput, "SYSLOG");
+    const string stateKey = string(STATE_LOGGER_TABLE_NAME) + "|" + key;
+    Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
     Logger::linkToDbWithOutput(sentinel, recordPrio, "INFO", recordOutput, "SYSLOG");
     Logger::restartLogger();
 
-    setLoglevel(db, key, "ERROR");
-    waitStateLoglevel(key, "ERROR", "SYSLOG");
-    size_t notified;
+    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
+    const std::vector<FieldValueTuple> setting = { { DAEMON_LOGLEVEL, "ERROR" }, { DAEMON_LOGOUTPUT, "STDERR" } };
+    table.set(key, setting);
+    waitStateLoglevel(key, "ERROR", "STDERR");
+    size_t prios;
+    size_t outputs;
     {
         std::lock_guard<std::mutex> lock(g_notifiedMutex);
-        notified = g_prioHistory[key].size();
+        prios = g_notifiedPrios[key].size();
+        outputs = g_notifiedOutputs[key].size();
     }
 
-    // Rewrite the same level, then change the sentinel. One thread handles
+    // With the STATE_DB row gone, a publish would show up as a new row.
+    // Rewrite the same setting, then change the sentinel. One thread handles
     // both events in order, so once the sentinel is notified the rewrite has
     // been handled.
-    setLoglevel(db, key, "ERROR");
+    stateDb.del(stateKey);
+    table.set(key, setting);
     setLoglevel(db, sentinel, "DEBUG");
     ASSERT_TRUE(waitNotified(sentinel, "DEBUG", "SYSLOG"));
 
+    EXPECT_FALSE(stateDb.exists(stateKey));
     std::lock_guard<std::mutex> lock(g_notifiedMutex);
-    EXPECT_EQ(g_prioHistory[key].size(), notified);
+    EXPECT_EQ(g_notifiedPrios[key].size(), prios);
+    EXPECT_EQ(g_notifiedOutputs[key].size(), outputs);
 }
 
 // Registration holds the setting lock from its CONFIG_DB read to its STATE_DB
@@ -420,6 +389,63 @@ TEST(LOGGER, RegistrationTakesSettingLock)
     registered.get();
     EXPECT_TRUE(waitNotified(key, "INFO", "SYSLOG"));
     checkStateLoglevel(key, "INFO", "SYSLOG");
+}
+
+// The setting thread applies a change under the setting lock, so it waits
+// while registration holds it.
+TEST(LOGGER, SettingThreadTakesSettingLock)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+    const string key = "thread_lock_component";
+    Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
+    Logger::restartLogger();
+    ASSERT_TRUE(waitNotified(key, "INFO", "SYSLOG"));
+
+    std::unique_lock<std::mutex> lock(Logger::getInstance().m_settingMutex);
+    setLoglevel(db, key, "DEBUG");
+    usleep(500 * 1000);
+    string notified;
+    {
+        std::lock_guard<std::mutex> guard(g_notifiedMutex);
+        notified = g_notifiedPrios[key].back();
+    }
+    lock.unlock();
+
+    EXPECT_EQ(notified, "INFO") << "the setting thread applied a change without the setting lock";
+    EXPECT_TRUE(waitNotified(key, "DEBUG", "SYSLOG"));
+    waitStateLoglevel(key, "DEBUG", "SYSLOG");
+}
+
+// STATE_DB holds what a built-in callback applies, which for a value it
+// rejects is NOTICE or SYSLOG, and what a custom callback was handed.
+TEST(LOGGER, PublishesEffectiveSetting)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
+    const string native = "effective_native_component";
+    const string custom = "effective_custom_component";
+    table.set(native, { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" }, { DAEMON_LOGOUTPUT, "NOWHERE" } });
+    table.set(custom, { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" } });
+
+    Logger::linkToDbNative(native);
+    checkStateLoglevel(native, "NOTICE", "SYSLOG");
+    EXPECT_EQ(Logger::getMinPrio(), Logger::SWSS_NOTICE);
+
+    Logger::linkToDbWithOutput(custom, recordPrio, "INFO", recordOutput, "SYSLOG");
+    checkStateLoglevel(custom, "SAI_LOG_LEVEL_DEBUG", "SYSLOG");
+
+    // The setting thread publishes the same way.
+    table.set(native, { { DAEMON_LOGLEVEL, "BOGUS" }, { DAEMON_LOGOUTPUT, "NOWHERE" } });
+    table.set(custom, { { DAEMON_LOGLEVEL, "BOGUS" }, { DAEMON_LOGOUTPUT, "NOWHERE" } });
+    EXPECT_TRUE(waitNotified(custom, "BOGUS", "NOWHERE"));
+    waitStateLoglevel(custom, "BOGUS", "NOWHERE");
+    checkStateLoglevel(native, "NOTICE", "SYSLOG");
+
+    table.del(native);
+    table.del(custom);
+    EXPECT_TRUE(waitNotified(custom, "INFO", "SYSLOG"));
 }
 
 // A row deleted while no setting thread runs produces no event. The next
@@ -448,7 +474,6 @@ TEST(LOGGER, ReconcileRevertsRowDeletedBeforeSubscribe)
 {
     SonicDBConfig::reset();
     SonicDBConfig::initialize(deadPath);
-    unlink(deadPath);
 
     const string key = "state_down_component";
     Logger::linkToDbWithOutput(key, recordPrio, "INFO", recordOutput, "SYSLOG");
@@ -488,14 +513,6 @@ TEST(LOGGER, PublishWithoutStateDb)
 {
     clearConfigDB();
 
-    // The re-executed child writes and removes its own copy.
-    const string path = writeDeadStateDbConfig();
-    ASSERT_FALSE(path.empty());
-
-    const string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(publishWithoutStateDb(path.c_str()), testing::ExitedWithCode(0), "");
-    testing::FLAGS_gtest_death_test_style = savedStyle;
-
-    unlink(path.c_str());
+    EXPECT_EXIT(publishWithoutStateDb(STATE_DB_DOWN_CONFIG), testing::ExitedWithCode(0), "");
 }

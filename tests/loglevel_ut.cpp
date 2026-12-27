@@ -7,8 +7,34 @@
 #include "logger_ut.h"
 #include "gtest/gtest.h"
 #include <unistd.h>
-#include <fcntl.h>
 using namespace swss;
+
+// Runs swssloglevel and returns what it printed to stdout.
+template <size_t N>
+static std::string runLoglevel(char* (&argv)[N], int expected = EXIT_SUCCESS)
+{
+    optind = 0;
+    testing::internal::CaptureStdout();
+    int rc = swssloglevel(N, argv);
+    std::string printed = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(rc, expected) << printed;
+    return printed;
+}
+
+// Death-test body: usage() prints to stdout, and EXPECT_EXIT matches stderr.
+template <size_t N>
+static void swssloglevelToStderr(char* (&argv)[N])
+{
+    optind = 0;
+    dup2(STDERR_FILENO, STDOUT_FILENO);
+    swssloglevel(N, argv);
+}
+
+// -p prints each component padded to 30 columns, then its level.
+static std::string line(const std::string& key, const std::string& level)
+{
+    return key + std::string(30 - key.size(), ' ') + level + "\n";
+}
 
 TEST(LOGLEVEL, loglevel)
 {
@@ -27,10 +53,7 @@ TEST(LOGLEVEL, loglevel)
     sleep(1);
 
     char* argv[] = {"loglevel", "-d"};
-    int argc = sizeof(argv) / sizeof(argv[0]);
-
-    optind = 0;
-    swssloglevel(argc, argv);
+    runLoglevel(argv);
     sleep(1);
 
     std::cout << "Checking log level for tables." << std::endl;
@@ -56,20 +79,12 @@ TEST(LOGLEVEL, RegisteredComponentWithoutConfigRow)
     stateTable.set("SAI_API_registered3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_NOTICE" }, { DAEMON_LOGOUTPUT, "SYSLOG" } });
 
     char* argvOne[] = {"loglevel", "-l", "INFO", "-c", "registered1"};
-    optind = 0;
-    EXPECT_EQ(swssloglevel(5, argvOne), EXIT_SUCCESS);
+    runLoglevel(argvOne);
     checkLoglevel(db, "registered1", "INFO");
-    EXPECT_FALSE(db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|registered2"));
+    EXPECT_FALSE(configRowExists(db, "registered2"));
 
     char* argvPrint[] = {"loglevel", "-p"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(2, argvPrint), EXIT_SUCCESS);
-    std::string printed = testing::internal::GetCapturedStdout();
-    // -p prints each component padded to 30 columns, then its level.
-    auto line = [](const std::string& key, const std::string& level) {
-        return key + std::string(30 - key.size(), ' ') + level + "\n";
-    };
+    std::string printed = runLoglevel(argvPrint);
     EXPECT_NE(printed.find(line("registered1", "INFO")), std::string::npos) << printed;
     EXPECT_NE(printed.find(line("registered2", "NOTICE")), std::string::npos) << printed;
     EXPECT_NE(printed.find(line("SAI_API_registered3", "SAI_LOG_LEVEL_NOTICE")), std::string::npos) << printed;
@@ -80,11 +95,10 @@ TEST(LOGLEVEL, RegisteredComponentWithoutConfigRow)
     EXPECT_EQ(listing.find("\nregistered1 ", first + 1), std::string::npos) << printed;
 
     char* argvDefault[] = {"loglevel", "-d"};
-    optind = 0;
-    EXPECT_EQ(swssloglevel(2, argvDefault), EXIT_SUCCESS);
+    runLoglevel(argvDefault);
     checkLoglevel(db, "registered1", "NOTICE");
-    EXPECT_FALSE(db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|registered2"));
-    EXPECT_FALSE(db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|SAI_API_registered3"));
+    EXPECT_FALSE(configRowExists(db, "registered2"));
+    EXPECT_FALSE(configRowExists(db, "SAI_API_registered3"));
 
     stateTable.del("registered1");
     stateTable.del("registered2");
@@ -107,69 +121,47 @@ TEST(LOGLEVEL, RemoveSetting)
     configTable.set("configured2", { { DAEMON_LOGLEVEL, "INFO" } });
     configTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" } });
 
-    auto exists = [&db](const std::string& key) {
-        return db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|" + key);
-    };
-
     // configured1 reloads its level only on SIGHUP, so -r says so.
     stateTable.set("configured1", { { DAEMON_LOGLEVEL, "DEBUG" }, { "require_manual_refresh", "true" } });
     char* argvOne[] = {"loglevel", "-r", "-c", "configured1"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(4, argvOne), EXIT_SUCCESS);
-    EXPECT_NE(testing::internal::GetCapturedStdout().find("configured1 applies the change once it receives SIGHUP"),
+    EXPECT_NE(runLoglevel(argvOne).find("configured1 applies the change once it receives SIGHUP"),
               std::string::npos);
     stateTable.del("configured1");
-    EXPECT_FALSE(exists("configured1"));
-    EXPECT_TRUE(exists("configured2"));
+    EXPECT_FALSE(configRowExists(db, "configured1"));
+    EXPECT_TRUE(configRowExists(db, "configured2"));
 
-    // A registered component without a row is already at its default, so
-    // nothing changes and there is no SIGHUP to ask for.
+    // A component without a row has nothing to delete, but one that refreshes
+    // only on SIGHUP may still hold the level of a row removed by other means.
     stateTable.hset("registered1", "require_manual_refresh", "true");
     char* argvRegistered[] = {"loglevel", "-r", "-c", "registered1"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(4, argvRegistered), EXIT_SUCCESS);
-    EXPECT_EQ(testing::internal::GetCapturedStdout(), "");
-    EXPECT_FALSE(exists("registered1"));
+    EXPECT_EQ(runLoglevel(argvRegistered), "registered1 applies the change once it receives SIGHUP\n");
+    EXPECT_FALSE(configRowExists(db, "registered1"));
 
     char* argvSai[] = {"loglevel", "-s", "-r", "-c", "configured3"};
-    optind = 0;
-    EXPECT_EQ(swssloglevel(5, argvSai), EXIT_SUCCESS);
-    EXPECT_FALSE(exists("SAI_API_configured3"));
-    EXPECT_TRUE(exists("configured2"));
+    runLoglevel(argvSai);
+    EXPECT_FALSE(configRowExists(db, "SAI_API_configured3"));
+    EXPECT_TRUE(configRowExists(db, "configured2"));
 
-    // -r -a and -s -r -a each give the SIGHUP hint for the rows they remove.
+    // -r -a and -s -r -a each give the SIGHUP hint for every component of
+    // their kind, with or without a row, as -r -c does.
     configTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" } });
     stateTable.set("configured2", { { DAEMON_LOGLEVEL, "INFO" }, { "require_manual_refresh", "true" } });
     stateTable.set("SAI_API_configured3", { { DAEMON_LOGLEVEL, "SAI_LOG_LEVEL_DEBUG" }, { "require_manual_refresh", "true" } });
     const std::string hint2 = "configured2 applies the change once it receives SIGHUP\n";
+    const std::string hintRegistered = "registered1 applies the change once it receives SIGHUP\n";
     const std::string hint3 = "SAI_API_configured3 applies the change once it receives SIGHUP\n";
     char* argvAll[] = {"loglevel", "-r", "-a"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(3, argvAll), EXIT_SUCCESS);
-    EXPECT_EQ(testing::internal::GetCapturedStdout(), hint2);
-    EXPECT_FALSE(exists("configured2"));
-    EXPECT_TRUE(exists("SAI_API_configured3"));
+    EXPECT_EQ(runLoglevel(argvAll), hint2 + hintRegistered);
+    EXPECT_FALSE(configRowExists(db, "configured2"));
+    EXPECT_TRUE(configRowExists(db, "SAI_API_configured3"));
 
     char* argvAllSai[] = {"loglevel", "-s", "-r", "-a"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(4, argvAllSai), EXIT_SUCCESS);
-    EXPECT_EQ(testing::internal::GetCapturedStdout(), hint3);
-    EXPECT_FALSE(exists("SAI_API_configured3"));
+    EXPECT_EQ(runLoglevel(argvAllSai), hint3);
+    EXPECT_FALSE(configRowExists(db, "SAI_API_configured3"));
 
     stateTable.del("configured2");
     stateTable.del("SAI_API_configured3");
     stateTable.del("registered1");
-}
-
-// Death-test body: usage() prints to stdout, and EXPECT_EXIT matches stderr.
-static int swssloglevelToStderr(int argc, char** argv)
-{
-    dup2(STDERR_FILENO, STDOUT_FILENO);
-    return swssloglevel(argc, argv);
 }
 
 // -d and -r together are rejected and change nothing. swssloglevel exits, so
@@ -179,20 +171,14 @@ TEST(LOGLEVEL, ResetAndRemoveRejected)
 {
     DBConnector db("CONFIG_DB", 0);
     clearConfigDB();
-    swss::Table configTable(&db, CFG_LOGGER_TABLE_NAME);
-    configTable.set("configured1", { { DAEMON_LOGLEVEL, "DEBUG" } });
+    setLoglevel(db, "configured1", "DEBUG");
 
-    const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
     char* argvResetRemove[] = {"loglevel", "-d", "-r", "-a"};
-    optind = 0;
-    EXPECT_EXIT(swssloglevelToStderr(4, argvResetRemove), testing::ExitedWithCode(EXIT_FAILURE),
+    EXPECT_EXIT(swssloglevelToStderr(argvResetRemove), testing::ExitedWithCode(EXIT_FAILURE),
                 "-d and -r cannot be used together");
-    testing::FLAGS_gtest_death_test_style = savedStyle;
 
-    auto level = db.hget(std::string(CFG_LOGGER_TABLE_NAME) + "|configured1", DAEMON_LOGLEVEL);
-    ASSERT_TRUE(level != nullptr);
-    EXPECT_EQ(*level, "DEBUG");
+    checkLoglevel(db, "configured1", "DEBUG");
 }
 
 // -r needs exactly one of -c and -a, and no -l, and -c must name a known
@@ -201,28 +187,39 @@ TEST(LOGLEVEL, RemoveRequiresOneTarget)
 {
     DBConnector db("CONFIG_DB", 0);
     clearConfigDB();
-    swss::Table configTable(&db, CFG_LOGGER_TABLE_NAME);
-    configTable.set("configured1", { { DAEMON_LOGLEVEL, "DEBUG" } });
+    setLoglevel(db, "configured1", "DEBUG");
 
-    const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
     const char* oneTarget = "-r takes either -c or -a, and no -l";
     char* argvAlone[] = {"loglevel", "-r"};
-    optind = 0;
-    EXPECT_EXIT(swssloglevelToStderr(2, argvAlone), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
+    EXPECT_EXIT(swssloglevelToStderr(argvAlone), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvBoth[] = {"loglevel", "-r", "-a", "-c", "configured1"};
-    optind = 0;
-    EXPECT_EXIT(swssloglevelToStderr(5, argvBoth), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
+    EXPECT_EXIT(swssloglevelToStderr(argvBoth), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvLevel[] = {"loglevel", "-r", "-l", "DEBUG", "-c", "configured1"};
-    optind = 0;
-    EXPECT_EXIT(swssloglevelToStderr(6, argvLevel), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
+    EXPECT_EXIT(swssloglevelToStderr(argvLevel), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
+    char* argvEmptyLevel[] = {"loglevel", "-r", "-l", "", "-c", "configured1"};
+    EXPECT_EXIT(swssloglevelToStderr(argvEmptyLevel), testing::ExitedWithCode(EXIT_FAILURE), oneTarget);
     char* argvUnknown[] = {"loglevel", "-r", "-c", "no_such_component"};
-    optind = 0;
-    EXPECT_EXIT(swssloglevelToStderr(4, argvUnknown), testing::ExitedWithCode(EXIT_FAILURE),
+    EXPECT_EXIT(swssloglevelToStderr(argvUnknown), testing::ExitedWithCode(EXIT_FAILURE),
                 "Component not present in DB");
-    testing::FLAGS_gtest_death_test_style = savedStyle;
 
-    EXPECT_TRUE(db.exists(std::string(CFG_LOGGER_TABLE_NAME) + "|configured1"));
+    EXPECT_TRUE(configRowExists(db, "configured1"));
+}
+
+// A SAI_API_ component named without -s takes no swss level, and the row is
+// left as it was.
+TEST(LOGLEVEL, SaiComponentRejectsSwssLevel)
+{
+    DBConnector db("CONFIG_DB", 0);
+    clearConfigDB();
+    setLoglevel(db, "SAI_API_configured1", "SAI_LOG_LEVEL_NOTICE");
+
+    testing::FLAGS_gtest_death_test_style = "threadsafe";
+    char* argvSet[] = {"loglevel", "-l", "DEBUG", "-c", "SAI_API_configured1"};
+    EXPECT_EXIT(swssloglevelToStderr(argvSet), testing::ExitedWithCode(EXIT_FAILURE),
+                "needs -s and a SAI level");
+
+    checkLoglevel(db, "SAI_API_configured1", "SAI_LOG_LEVEL_NOTICE");
 }
 
 // -l -c and -d say when a target applies the change only on SIGHUP, as -r does.
@@ -238,22 +235,13 @@ TEST(LOGLEVEL, SetReportsManualRefresh)
     const std::string hint = "refreshed1 applies the change once it receives SIGHUP";
 
     char* argvSet[] = {"loglevel", "-l", "DEBUG", "-c", "refreshed1"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(5, argvSet), EXIT_SUCCESS);
-    EXPECT_NE(testing::internal::GetCapturedStdout().find(hint), std::string::npos);
+    EXPECT_NE(runLoglevel(argvSet).find(hint), std::string::npos);
 
     char* argvPlain[] = {"loglevel", "-l", "DEBUG", "-c", "plain1"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(5, argvPlain), EXIT_SUCCESS);
-    EXPECT_EQ(testing::internal::GetCapturedStdout(), "");
+    EXPECT_EQ(runLoglevel(argvPlain), "");
 
     char* argvDefault[] = {"loglevel", "-d"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(2, argvDefault), EXIT_SUCCESS);
-    std::string printed = testing::internal::GetCapturedStdout();
+    std::string printed = runLoglevel(argvDefault);
     EXPECT_NE(printed.find(hint), std::string::npos) << printed;
     EXPECT_EQ(printed.find("plain1"), std::string::npos) << printed;
 
@@ -270,11 +258,8 @@ TEST(LOGLEVEL, PrintConfiguredOnly)
     setLoglevel(db, "legacy1", "WARN");
 
     char* argvPrint[] = {"loglevel", "-p"};
-    optind = 0;
-    testing::internal::CaptureStdout();
-    EXPECT_EQ(swssloglevel(2, argvPrint), EXIT_SUCCESS);
-    std::string printed = testing::internal::GetCapturedStdout();
-    EXPECT_NE(printed.find("legacy1" + std::string(30 - 7, ' ') + "WARN\n"), std::string::npos) << printed;
+    std::string printed = runLoglevel(argvPrint);
+    EXPECT_NE(printed.find(line("legacy1", "WARN")), std::string::npos) << printed;
 }
 
 // -p reports a component whose level is in neither DB, here one whose
@@ -287,15 +272,11 @@ TEST(LOGLEVEL, PrintUnknownLevel)
     configTable.set("outputonly1", { { DAEMON_LOGOUTPUT, "SYSLOG" } });
 
     char* argvPrint[] = {"loglevel", "-p"};
-    optind = 0;
-    testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
-    int rc = swssloglevel(2, argvPrint);
-    std::string out = testing::internal::GetCapturedStdout();
+    std::string out = runLoglevel(argvPrint, EXIT_FAILURE);
     std::string err = testing::internal::GetCapturedStderr();
 
-    EXPECT_EQ(rc, EXIT_FAILURE);
-    EXPECT_NE(err.find("outputonly1" + std::string(30 - 11, ' ') + "Unknown log level"), std::string::npos) << err;
+    EXPECT_NE(err.find(line("outputonly1", "Unknown log level")), std::string::npos) << err;
     EXPECT_EQ(out.find("outputonly1"), std::string::npos) << out;
 }
 
@@ -317,15 +298,11 @@ TEST(LOGLEVEL, StateDbFailsMidCommand)
     stateTable.set("registered1", { { DAEMON_LOGLEVEL, "NOTICE" } });
 
     char* argvPrint[] = {"loglevel", "-p"};
-    optind = 0;
-    testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
-    int rc = swssloglevel(2, argvPrint);
-    std::string out = testing::internal::GetCapturedStdout();
+    std::string out = runLoglevel(argvPrint, EXIT_SUCCESS);
     std::string err = testing::internal::GetCapturedStderr();
 
-    EXPECT_EQ(rc, EXIT_SUCCESS) << err;
-    EXPECT_NE(out.find("configured1" + std::string(30 - 11, ' ') + "INFO\n"), std::string::npos) << out;
+    EXPECT_NE(out.find(line("configured1", "INFO")), std::string::npos) << out;
     EXPECT_EQ(out.find("registered1"), std::string::npos) << out;
     EXPECT_NE(err.find("STATE_DB unavailable, continuing without it"), std::string::npos) << err;
     EXPECT_EQ(err.find("Unknown log level"), std::string::npos) << err;
@@ -340,7 +317,6 @@ TEST(LOGLEVEL, StateDbFailsMidCommand)
 {
     SonicDBConfig::reset();
     SonicDBConfig::initialize(path);
-    unlink(path);
 
     char* argvPrint[] = {"loglevel", "-p"};
     optind = 0;
@@ -369,31 +345,11 @@ TEST(LOGLEVEL, StateDbUnavailable)
 {
     DBConnector db("CONFIG_DB", 0);
     clearConfigDB();
-    swss::Table configTable(&db, CFG_LOGGER_TABLE_NAME);
-    configTable.set("configured1", { { DAEMON_LOGLEVEL, "INFO" } });
-
-    // The re-executed child writes and removes its own copy.
-    const std::string path = writeDeadStateDbConfig();
-    ASSERT_FALSE(path.empty());
+    setLoglevel(db, "configured1", "INFO");
 
     // Re-executed, as in ResetAndRemoveRejected.
-    const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(runWithoutStateDb(path.c_str()), testing::ExitedWithCode(0), "STATE_DB unavailable");
-    testing::FLAGS_gtest_death_test_style = savedStyle;
-
-    unlink(path.c_str());
-}
-
-// Child side of SetAllIncludesRegistered. -a exits, so stdout goes to stderr
-// where EXPECT_EXIT can match it.
-[[ noreturn ]] static void setAllToDebug()
-{
-    dup2(STDERR_FILENO, STDOUT_FILENO);
-    char* argvAll[] = {"loglevel", "-l", "DEBUG", "-a"};
-    optind = 0;
-    swssloglevel(4, argvAll);
-    _exit(3);
+    EXPECT_EXIT(runWithoutStateDb(STATE_DB_DOWN_CONFIG), testing::ExitedWithCode(0), "STATE_DB unavailable");
 }
 
 // -l -a sets every non-SAI component, including one registered only in
@@ -410,11 +366,10 @@ TEST(LOGLEVEL, SetAllIncludesRegistered)
     stateTable.set("registered1", { { DAEMON_LOGLEVEL, "NOTICE" }, { "require_manual_refresh", "true" } });
 
     // Re-executed, as in ResetAndRemoveRejected.
-    const std::string savedStyle = testing::FLAGS_gtest_death_test_style;
     testing::FLAGS_gtest_death_test_style = "threadsafe";
-    EXPECT_EXIT(setAllToDebug(), testing::ExitedWithCode(EXIT_SUCCESS),
+    char* argvAll[] = {"loglevel", "-l", "DEBUG", "-a"};
+    EXPECT_EXIT(swssloglevelToStderr(argvAll), testing::ExitedWithCode(EXIT_SUCCESS),
                 "registered1 applies the change once it receives SIGHUP");
-    testing::FLAGS_gtest_death_test_style = savedStyle;
 
     checkLoglevel(db, "configured1", "DEBUG");
     checkLoglevel(db, "registered1", "DEBUG");
