@@ -1,0 +1,11 @@
+{
+    "INSTANCES": {
+        "redis": { "hostname": "127.0.0.1", "port": 6379, "unix_socket_path": "/var/run/redis/redis.sock" },
+        "dead": { "hostname": "127.0.0.1", "port": 1, "unix_socket_path": "/nonexistent/redis.sock" }
+    },
+    "DATABASES": {
+        "CONFIG_DB": { "id": 4, "separator": "|", "instance": "redis" },
+        "STATE_DB": { "id": 6, "separator": "|", "instance": "dead" }
+    },
+    "VERSION": "1.0"
+}

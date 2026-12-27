@@ -1,6 +1,7 @@
 #include "logger.h"
 
 #include <algorithm>
+#include <set>
 #include <stdarg.h>
 #include <stdio.h>
 #include <syslog.h>
@@ -14,6 +15,7 @@
 #include "select.h"
 #include "dbconnector.h"
 #include "subscriberstatetable.h"
+#include "table.h"
 #include "producerstatetable.h"
 
 using namespace swss;
@@ -125,50 +127,27 @@ void Logger::linkToDbWithOutput(
 {
     auto& logger = getInstance();
 
-    // Initialize internal DB with observer
-    logger.m_settingChangeObservers.insert(std::make_pair(dbName, std::make_pair(prioNotify, outputNotify)));
+    const Observer observer = { prioNotify, outputNotify, defPrio, defOutput, authenticate };
+    logger.m_settingChangeObservers.set(dbName, observer);
 
-    auto db = authenticate
-        ? std::make_unique<DBConnector>("CONFIG_DB", 0, false, "", true)
-        : std::make_unique<DBConnector>("CONFIG_DB", 0);
-    swss::Table table(db.get(), CFG_LOGGER_TABLE_NAME);
+    // Registration only reads CONFIG_DB, which the default account may do.
+    DBConnector db("CONFIG_DB", 0);
+    swss::Table table(&db, CFG_LOGGER_TABLE_NAME);
     SWSS_LOG_DEBUG("Component %s register to logger", dbName.c_str());
 
+    // Held from the read to the publish, so a change the setting thread
+    // applies meanwhile is either seen by the read or applied after it.
+    std::lock_guard<std::mutex> lock(logger.m_settingMutex);
+
+    // An absent field means the component's default, and it is not written back.
     std::string prio, output;
-    bool doUpdate = false;
-    if(!table.hget(dbName, DAEMON_LOGLEVEL, prio))
+    if (!table.hget(dbName, DAEMON_LOGLEVEL, prio))
     {
         prio = defPrio;
-        doUpdate = true;
     }
-    if(!table.hget(dbName, DAEMON_LOGOUTPUT, output))
+    if (!table.hget(dbName, DAEMON_LOGOUTPUT, output))
     {
         output = defOutput;
-        doUpdate = true;
-    }
-
-    if (doUpdate)
-    {
-        FieldValueTuple fvLevel(DAEMON_LOGLEVEL, prio);
-        FieldValueTuple fvOutput(DAEMON_LOGOUTPUT, output);
-        std::vector<FieldValueTuple>fieldValues = { fvLevel, fvOutput };
-        SWSS_LOG_DEBUG("Set %s loglevel to %s", dbName.c_str() , prio.c_str());
-        try
-        {
-            table.set(dbName, fieldValues);
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() != std::errc::permission_denied)
-            {
-                throw;
-            }
-
-            static std::once_flag warnAboutLoggerDefaults;
-            std::call_once(warnAboutLoggerDefaults, [] {
-                SWSS_LOG_WARN("Redis denied permission to save logger defaults. Using local settings.");
-            });
-        }
     }
 
     logger.m_currentPrios.set(dbName, prio);
@@ -176,6 +155,70 @@ void Logger::linkToDbWithOutput(
 
     prioNotify(dbName, prio);
     outputNotify(dbName, output);
+
+    publishSetting(observer, dbName, prio, output);
+}
+
+namespace {
+
+typedef void (*NotifyFunction)(const std::string&, const std::string&);
+
+template <typename Notify>
+bool isNotify(const Notify& notify, NotifyFunction function)
+{
+    const NotifyFunction* target = notify.template target<NotifyFunction>();
+    return target != nullptr && *target == function;
+}
+
+}
+
+void Logger::publishSetting(const Observer& observer, const std::string& key, const std::string& prio, const std::string& output)
+{
+    // The caller holds m_settingMutex.
+    bool& denied = getInstance().m_publishDenied[observer.authenticate];
+
+    // An account Redis denied once is denied every publish, so stop trying.
+    if (denied)
+    {
+        return;
+    }
+
+    // Publish what the built-in callbacks apply. A custom callback's result
+    // is not visible here.
+    std::string effectivePrio = prio;
+    if (isNotify(observer.prioNotify, &Logger::swssPrioNotify)
+            && priorityStringMap.find(prio) == priorityStringMap.end())
+    {
+        effectivePrio = priorityToString(SWSS_NOTICE);
+    }
+    std::string effectiveOutput = output;
+    if (isNotify(observer.outputNotify, &Logger::swssOutputNotify)
+            && outputStringMap.find(output) == outputStringMap.end())
+    {
+        effectiveOutput = outputToString(SWSS_SYSLOG);
+    }
+
+    // Best-effort: logging keeps working without STATE_DB. Publishes are
+    // rare, so each opens its own connection: none is left open for a Redis
+    // restart to break, and each authenticates as its own component asked.
+    try
+    {
+        DBConnector stateDb("STATE_DB", 0, false, "", observer.authenticate);
+        swss::Table(&stateDb, STATE_LOGGER_TABLE_NAME).set(key, {
+            { DAEMON_LOGLEVEL, effectivePrio },
+            { DAEMON_LOGOUTPUT, effectiveOutput } });
+    }
+    catch (const std::exception& e)
+    {
+        const auto* error = dynamic_cast<const std::system_error*>(&e);
+        if (error && error->code() == std::errc::permission_denied)
+        {
+            denied = true;
+            SWSS_LOG_WARN("Redis denied permission to publish log settings to STATE_DB. Using local settings.");
+            return;
+        }
+        SWSS_LOG_WARN("Failed to publish %s log setting to STATE_DB: %s", key.c_str(), e.what());
+    }
 }
 
 void Logger::linkToDb(const std::string& dbName, const PriorityChangeNotify& prioNotify,
@@ -222,6 +265,21 @@ void Logger::settingThread()
     select.addSelectable(table.get());
     select.addSelectable(m_stopEvent.get());
 
+    // A row deleted while no setting thread was running produces no event,
+    // so revert any registered component whose row is gone. Read after
+    // subscribing, so a row that changes meanwhile is also seen as an event.
+    std::vector<std::string> keys;
+    swss::Table(&db, CFG_LOGGER_TABLE_NAME).getKeys(keys);
+    std::set<std::string> present(keys.begin(), keys.end());
+    for (const auto& observer : m_settingChangeObservers.getCopy())
+    {
+        const std::string& key = observer.first;
+        if (present.find(key) == present.end())
+        {
+            applySetting(key, observer.second.defPrio, observer.second.defOutput);
+        }
+    }
+
     while (1)
     {
 
@@ -258,29 +316,62 @@ void Logger::settingThread()
         subscriberStateTable->pop(koValues);
         std::string key = kfvKey(koValues), op = kfvOp(koValues);
 
-        if (op != SET_COMMAND || !m_settingChangeObservers.contains(key))
+        if (!m_settingChangeObservers.contains(key))
         {
             continue;
         }
 
-        const auto& values = kfvFieldsValues(koValues);
+        // A field the row lacks, or a deleted row, means the default.
+        const Observer observer = m_settingChangeObservers.get(key);
+        std::string prio = observer.defPrio;
+        std::string output = observer.defOutput;
 
-        for (auto& i : values)
+        if (op == SET_COMMAND)
         {
-            auto& field = fvField(i);
-            auto& value = fvValue(i);
-
-            if ((field == DAEMON_LOGLEVEL) && (value != m_currentPrios.get(key)))
+            for (const auto& i : kfvFieldsValues(koValues))
             {
-                m_currentPrios.set(key, value);
-                m_settingChangeObservers.get(key).first(key, value);
-            }
-            else if ((field == DAEMON_LOGOUTPUT) && (value != m_currentOutputs.get(key)))
-            {
-                m_currentOutputs.set(key, value);
-                m_settingChangeObservers.get(key).second(key, value);
+                if (fvField(i) == DAEMON_LOGLEVEL)
+                {
+                    prio = fvValue(i);
+                }
+                else if (fvField(i) == DAEMON_LOGOUTPUT)
+                {
+                    output = fvValue(i);
+                }
             }
         }
+        else if (op != DEL_COMMAND)
+        {
+            continue;
+        }
+
+        applySetting(key, prio, output);
+    }
+}
+
+void Logger::applySetting(const std::string& key, const std::string& prio, const std::string& output)
+{
+    std::lock_guard<std::mutex> lock(m_settingMutex);
+    const Observer observer = m_settingChangeObservers.get(key);
+    bool changed = false;
+
+    if (prio != m_currentPrios.get(key))
+    {
+        m_currentPrios.set(key, prio);
+        observer.prioNotify(key, prio);
+        changed = true;
+    }
+
+    if (output != m_currentOutputs.get(key))
+    {
+        m_currentOutputs.set(key, output);
+        observer.outputNotify(key, output);
+        changed = true;
+    }
+
+    if (changed)
+    {
+        publishSetting(observer, key, prio, output);
     }
 }
 
