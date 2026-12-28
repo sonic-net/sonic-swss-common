@@ -9,6 +9,7 @@
 #include "common/configdb.h"
 #include "common/dbconnector.h"
 #include "common/logger.h"
+#include "common/redisreply.h"
 
 using namespace std;
 using namespace swss;
@@ -223,6 +224,32 @@ TEST_F(ConfigDBWaitForInit, SigintHandlerRestoredAfterNormalCompletion)
 
     // Then: the prior handler is back in place.
     EXPECT_TRUE(indicator_set);
+    struct sigaction current = {};
+    ASSERT_EQ(sigaction(SIGINT, nullptr, &current), 0);
+    EXPECT_EQ(current.sa_handler, prior_sigint_handler);
+
+    ASSERT_EQ(sigaction(SIGINT, &saved, nullptr), 0);
+}
+
+TEST_F(ConfigDBWaitForInit, SigintHandlerRestoredWhenPollThrows)
+{
+    // Given: a pre-existing SIGINT handler, an indicator that stays unset,
+    // and a redis subscription that is dropped 1 second from now.
+    struct sigaction prior = {};
+    struct sigaction saved = {};
+    prior.sa_handler = prior_sigint_handler;
+    ASSERT_EQ(sigaction(SIGINT, &prior, &saved), 0);
+    thread t([]() {
+        sleep(1);
+        DBConnector killer(CONFIG_DB_NAME, 0);
+        RedisReply reply(&killer, "CLIENT KILL TYPE pubsub", REDIS_REPLY_INTEGER);
+    });
+
+    // When: the poll fails while waiting.
+    EXPECT_THROW(expect_returns_in_time([&]() { db.wait_for_init_indicator(); }), RedisError);
+    t.join();
+
+    // Then: the prior handler is back in place.
     struct sigaction current = {};
     ASSERT_EQ(sigaction(SIGINT, nullptr, &current), 0);
     EXPECT_EQ(current.sa_handler, prior_sigint_handler);

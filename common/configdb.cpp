@@ -103,6 +103,16 @@ void restore_sigint_handler()
     }
 }
 
+// Restores the previous SIGINT handler on every exit path, including when
+// the redis poll throws.
+struct SigintGuard
+{
+    SigintGuard() { install_sigint_handler(); }
+    ~SigintGuard() { restore_sigint_handler(); }
+    SigintGuard(const SigintGuard&) = delete;
+    SigintGuard& operator=(const SigintGuard&) = delete;
+};
+
 } // anonymous namespace
 
 ConfigDBConnector_Native::ConfigDBConnector_Native(bool use_unix_socket_path, const char *netns, bool authenticate)
@@ -154,13 +164,12 @@ void ConfigDBConnector_Native::wait_for_init_indicator(const WaitForInitSchedule
     int next_warn_sec = schedule.first_warn_sec;
     int next_tty_sec = schedule.tty_interval_sec;
     // But respect SIGINT.
-    install_sigint_handler();
+    SigintGuard sigint_guard;
     while (!is_initialized())
     {
         // Throw on SIGINT.
         if (g_received_sigint)
         {
-            restore_sigint_handler();
             throw InterruptedError("Interrupted while waiting for " +
                                    string(INIT_INDICATOR) + " in " + m_db_name);
         }
@@ -183,7 +192,6 @@ void ConfigDBConnector_Native::wait_for_init_indicator(const WaitForInitSchedule
         int timeout_sec = max(1, next_due_sec - waited_sec);
         pubsub->get_message(timeout_sec, /*interrupt_on_signal=*/true);
     }
-    restore_sigint_handler();
     pubsub->punsubscribe(pattern);
 }
 
