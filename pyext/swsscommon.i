@@ -118,8 +118,12 @@
     }
     catch (const swss::InterruptedError &e)
     {
-        // Forward SIGINT to Python as a KeyboardInterrupt.
-        PyErr_SetString(PyExc_KeyboardInterrupt, e.what());
+        // Run the pending Python SIGINT handler now, so it does not raise a
+        // second KeyboardInterrupt later. Keep any other exception it raises.
+        if (PyErr_CheckSignals() == 0 || PyErr_ExceptionMatches(PyExc_KeyboardInterrupt))
+        {
+            PyErr_SetString(PyExc_KeyboardInterrupt, e.what());
+        }
         SWIG_fail;
     }
     SWIG_CATCH_STDEXCEPT // catch std::exception derivatives
