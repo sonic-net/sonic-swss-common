@@ -8,8 +8,7 @@
 
 namespace swss {
 
-// Thrown when a blocking wait is interrupted by SIGINT.
-// The Python binding maps this to KeyboardInterrupt.
+// Thrown when the interrupt check asks a blocking wait to stop.
 class InterruptedError : public std::runtime_error
 {
 public:
@@ -59,6 +58,11 @@ public:
     // default schedule.
     void wait_for_init_indicator();
     void wait_for_init_indicator(const WaitForInitSchedule& schedule);
+
+    // Process-wide check that wait_for_init_indicator() runs about once a
+    // second. The wait throws InterruptedError when it returns true.
+    using InterruptCheck = bool (*)();
+    static void set_interrupt_check(InterruptCheck check);
 #endif
 
 protected:

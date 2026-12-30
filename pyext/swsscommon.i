@@ -68,7 +68,33 @@
 #include <functional>
 #include "interface.h"
 #include "vrf.h"
+
+#ifdef SWIGPYTHON
+#include <unistd.h>
+
+// Run pending Python signal handlers. Returns true, with the Python exception
+// set, if one of them raised.
+static bool python_signal_raised()
+{
+    // Python only runs signal handlers in the main thread. Other threads must
+    // not take the GIL here, as that is unsafe while the interpreter exits.
+    if (gettid() != getpid())
+    {
+        return false;
+    }
+    PyGILState_STATE gil = PyGILState_Ensure();
+    const bool raised = PyErr_CheckSignals() != 0;
+    PyGILState_Release(gil);
+    return raised;
+}
+#endif
 %}
+
+#ifdef SWIGPYTHON
+%init %{
+    swss::ConfigDBConnector_Native::set_interrupt_check(python_signal_raised);
+%}
+#endif
 
 %include <std_string.i>
 %include <std_vector.i>
@@ -118,9 +144,9 @@
     }
     catch (const swss::InterruptedError &e)
     {
-        // Run the pending Python SIGINT handler now, so it does not raise a
-        // second KeyboardInterrupt later. Keep any other exception it raises.
-        if (PyErr_CheckSignals() == 0 || PyErr_ExceptionMatches(PyExc_KeyboardInterrupt))
+        // python_signal_raised() already set the Python exception. Say what was
+        // interrupted if it is a KeyboardInterrupt, and keep any other as is.
+        if (PyErr_ExceptionMatches(PyExc_KeyboardInterrupt))
         {
             PyErr_SetString(PyExc_KeyboardInterrupt, e.what());
         }

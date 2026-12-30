@@ -1,4 +1,4 @@
-#include <csignal>
+#include <atomic>
 #include <unistd.h>
 #include <boost/algorithm/string.hpp>
 #include <chrono>
@@ -14,11 +14,7 @@ using namespace swss;
 
 namespace {
 
-// SIGINT support for the wait_for_init_indicator loop.
-// The previous handler is forwarded to and restored when the wait ends.
-volatile sig_atomic_t g_received_sigint = 0;
-struct sigaction g_old_sigint_action;
-bool g_sigint_handler_installed = false;
+atomic<ConfigDBConnector_Native::InterruptCheck> g_interrupt_check{nullptr};
 
 int elapsed_seconds_since(const chrono::steady_clock::time_point& start)
 {
@@ -66,53 +62,6 @@ void log_blocked_on_db_init(const string& db_name, int waited_sec, int escalate_
     }
 }
 
-void sigint_handler(int signo)
-{
-    // Forward signal only when there's an actual function to forward to.
-    if (g_old_sigint_action.sa_handler != SIG_IGN &&
-        g_old_sigint_action.sa_handler != SIG_DFL)
-    {
-        g_old_sigint_action.sa_handler(signo);
-    }
-    g_received_sigint = 1;
-}
-
-void install_sigint_handler()
-{
-    g_received_sigint = 0;
-    struct sigaction new_action = {};
-    new_action.sa_handler = sigint_handler;
-    new_action.sa_flags = 0;
-
-    if (sigaction(SIGINT, &new_action, &g_old_sigint_action))
-    {
-        // Not fatal in a library: the wait keeps working, it is just not
-        // interruptible by Ctrl+C.
-        SWSS_LOG_ERROR("failed to setup SIGINT handler while waiting for ConfigDB init");
-        return;
-    }
-    g_sigint_handler_installed = true;
-}
-
-void restore_sigint_handler()
-{
-    if (g_sigint_handler_installed)
-    {
-        sigaction(SIGINT, &g_old_sigint_action, nullptr);
-        g_sigint_handler_installed = false;
-    }
-}
-
-// Restores the previous SIGINT handler on every exit path, including when
-// the redis poll throws.
-struct SigintGuard
-{
-    SigintGuard() { install_sigint_handler(); }
-    ~SigintGuard() { restore_sigint_handler(); }
-    SigintGuard(const SigintGuard&) = delete;
-    SigintGuard& operator=(const SigintGuard&) = delete;
-};
-
 } // anonymous namespace
 
 ConfigDBConnector_Native::ConfigDBConnector_Native(bool use_unix_socket_path, const char *netns, bool authenticate)
@@ -132,6 +81,11 @@ void ConfigDBConnector_Native::db_connect(string db_name, bool wait_for_init, bo
     {
         wait_for_init_indicator();
     }
+}
+
+void ConfigDBConnector_Native::set_interrupt_check(InterruptCheck check)
+{
+    g_interrupt_check = check;
 }
 
 void ConfigDBConnector_Native::wait_for_init_indicator()
@@ -163,12 +117,10 @@ void ConfigDBConnector_Native::wait_for_init_indicator(const WaitForInitSchedule
     const auto start = chrono::steady_clock::now();
     int next_warn_sec = schedule.first_warn_sec;
     int next_tty_sec = schedule.tty_interval_sec;
-    // But respect SIGINT.
-    SigintGuard sigint_guard;
     while (!is_initialized())
     {
-        // Throw on SIGINT.
-        if (g_received_sigint)
+        const InterruptCheck interrupted = g_interrupt_check;
+        if (interrupted && interrupted())
         {
             throw InterruptedError("Interrupted while waiting for " +
                                    string(INIT_INDICATOR) + " in " + m_db_name);
@@ -185,12 +137,9 @@ void ConfigDBConnector_Native::wait_for_init_indicator(const WaitForInitSchedule
             log_blocked_on_db_init(m_db_name, waited_sec, schedule.escalate_sec);
             next_warn_sec = waited_sec + schedule.warn_interval_sec;
         }
-        // Poll until the next warning message is due, or interrupted by
-        // signals. We throw on SIGINT in the next iteration. Unrelated signals
-        // merely wake the poll early and the wait continues.
-        int next_due_sec = stderr_is_tty ? min(next_warn_sec, next_tty_sec) : next_warn_sec;
-        int timeout_sec = max(1, next_due_sec - waited_sec);
-        pubsub->get_message(timeout_sec, /*interrupt_on_signal=*/true);
+        // A signal wakes the poll early. The short timeout covers a signal
+        // that lands between the interrupt check and the poll.
+        pubsub->get_message(/*timeout=*/1, /*interrupt_on_signal=*/true);
     }
     pubsub->punsubscribe(pattern);
 }
